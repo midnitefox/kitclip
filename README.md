@@ -1,0 +1,47 @@
+# Kitclip
+
+| Light | Dark |
+|:---:|:---:|
+| ![Kitclip in Light with a 90-second clip selected](docs/screenshots/light.png) | ![Kitclip in Dark with the same clip selected](docs/screenshots/dark.png) |
+
+Kitclip is a portable Windows app for saving a video, a clip or an audio file from a link. The screenshots show an illustrative sample rendered in Kitclip.
+
+## Open Kitclip
+
+[Download Kitclip v1.0 for Windows x64](https://github.com/midnitefox/kitclip/releases/download/v1.0/Kitclip-Windows-x64.7z), extract the archive to a writable folder and open **Kitclip.exe**. Keep the whole folder together. The portable package includes the media tools and runs without an installer, WebView or separate runtime downloads.
+
+1. Click **Paste link** or press **Ctrl+V**. Kitclip finds the first web link in shared text and asks yt-dlp to identify the site. Press **Ctrl+L** to edit the link.
+2. Choose Video or Audio, select a quality and check **Save to**.
+3. Keep the full timeline selected for the entire recording. For a clip, drag the two markers or type times in seconds, `mm:ss.xx` or `hh:mm:ss.xx`. **Reset** restores the full range.
+4. Click **Download**. Use **Show in folder** to find the result. Existing files are kept and duplicate names receive a number.
+
+Use **Tab** to move between controls. With a marker focused, arrow keys adjust it by 0.01 seconds. Hold **Shift** for one-second steps. **Space** activates the focused control or plays an available preview.
+
+The gear or **F1** opens Settings. **Dark** is the default. Light, Dark and Catppuccin Mocha each have their own fox colors. The portable app saves your theme and destination in `data/settings.json` beside the executable.
+
+## Advanced options
+
+Open **Advanced options** below Quality. Scroll inside the panel and press **Esc** or click the back arrow to return. Changes apply immediately for this session. The panel's **Reset** button leaves the clip range intact.
+
+- Set a file name and choose automatic video output, MP4 or MKV. Audio options include MP3, FLAC and WAV.
+- **Precise** re-encodes for accurate video cuts. **Fast** copies streams and may start at an earlier keyframe. Frame rate and audio encoding can affect the final length.
+- Optional metadata may include the source link. Speed limits and retry counts apply to full downloads.
+
+## Site support and privacy
+
+Kitclip reads the clipboard when you paste. Inspecting a link contacts the source. The app uses [yt-dlp's extractors](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), including YouTube, Facebook, Instagram, TikTok and X. It ignores external yt-dlp configuration and does not import browser cookies. Specific posts may require sign-in or be unavailable. Save only media you have permission to use.
+
+Each download handles one item. A playlist alone selects its first entry. Live and upcoming streams are unsupported. Trimming requires a known duration. Preview availability and sound depend on the streams the source provides. A download may work even when a preview is unavailable.
+
+## Development
+
+The Rust app draws its own controls and window frame using Win32 and GDI+. It uses Windows fonts and native editing and folder selection. Rendering and input handling share the same layout.
+
+On Windows x64 with Rust, MSVC build tools and the Windows SDK, run `./Build.ps1` in PowerShell to create `dist/Kitclip.exe`. This standalone build looks for tools in a sibling `bin` folder, then beside the executable, then on PATH. It saves preferences under `%LOCALAPPDATA%\Kitclip` and can import previous Clipline settings.
+
+Run `./scripts/Portable.ps1` after building to create the portable folder and archive. Packaging uses curl and 7-Zip. The script pins [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06), [FFmpeg and FFprobe](https://www.gyan.dev/ffmpeg/builds/) and [QuickJS-NG](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0). It checks download hashes, includes upstream notices and tests the archive. The `portable.flag` file selects portable preferences.
+
+- `cargo test --release --locked -- --test-threads=1` checks links, preferences, hidden-window controls and rendered alignment at different display scales across all three themes.
+- `node tests/media.cjs` uses a twelve-second local video to exercise previews, clipping, downloads and cancellation. It requires Node.js and the media tools for development.
+- `cargo test --release --locked youtube_clip -- --ignored --nocapture` runs the optional online three-second clip test.
+- `cargo test --release --locked shell_icon -- --ignored` regenerates the transparent Explorer icon from the same fox paths in `ui/kitclip.svg` that the window uses. Rebuild after updating it.

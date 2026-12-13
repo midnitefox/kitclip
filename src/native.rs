@@ -1,0 +1,944 @@
+//! One window, one UI thread. Workers post wake-ups, never pointers. No render
+//! loop: Windows wakes us on input, media events, or the short panel animation.
+use crate::{
+    Settings as Preferences,
+    model::{App, Field, parse_time, time},
+    paint::{Canvas, Engine, wide},
+    view::{self, Hit, Ui},
+};
+use Field::*;
+use Hit::*;
+use std::{
+    cell::RefCell,
+    fs,
+    process::Command,
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Controls::{EM_LIMITTEXT, EM_SETSEL, WM_MOUSELEAVE},
+            HiDpi::*,
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+const WAKE: u32 = WM_APP + 12;
+const PICK: u32 = WM_APP + 13;
+const REICON: u32 = WM_APP + 14;
+const SLIDE: usize = 1;
+const TYPING: usize = 2;
+const MIN_W: i32 = 760;
+const MIN_H: i32 = 610;
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod native_tests;
+
+pub fn wake(window: usize) {
+    if window != 0 {
+        unsafe {
+            PostMessageW(window as HWND, WAKE, 0, 0);
+        }
+    }
+}
+fn px(n: i32, dpi: u32) -> i32 {
+    (n * dpi as i32 + 48) / 96
+}
+fn rgb(x: u32) -> u32 {
+    x.swap_bytes() >> 8
+}
+fn held(key: u16) -> bool {
+    unsafe { GetKeyState(key as i32) < 0 }
+}
+fn animate() -> bool {
+    let mut on = 1i32;
+    unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0);
+    }
+    on != 0
+}
+fn hit_test(ui: &Ui, x: i32, y: i32, w: i32, h: i32) -> u32 {
+    if !ui.zoom {
+        let (left, right, top, bottom) = (x < 6, x >= w - 6, y < 6, y >= h - 6);
+        match (left, right, top, bottom) {
+            (true, _, true, _) => return HTTOPLEFT,
+            (_, true, true, _) => return HTTOPRIGHT,
+            (true, _, _, true) => return HTBOTTOMLEFT,
+            (_, true, _, true) => return HTBOTTOMRIGHT,
+            (true, _, _, _) => return HTLEFT,
+            (_, true, _, _) => return HTRIGHT,
+            (_, _, true, _) => return HTTOP,
+            (_, _, _, true) => return HTBOTTOM,
+            _ => {}
+        }
+    }
+    match ui.hit(x, y) {
+        Maximize => HTMAXBUTTON,
+        Blank if y < 62 => HTCAPTION,
+        _ => HTCLIENT,
+    }
+}
+fn coords(hwnd: HWND, l: LPARAM, screen: bool, dpi: u32) -> (i32, i32) {
+    let mut p = POINT {
+        x: l as i16 as i32,
+        y: (l >> 16) as i16 as i32,
+    };
+    if screen {
+        unsafe {
+            ScreenToClient(hwnd, &mut p);
+        }
+    }
+    (p.x * 96 / dpi as i32, p.y * 96 / dpi as i32)
+}
+fn window_area(hwnd: HWND) -> (i32, i32) {
+    let mut b = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut b);
+    }
+    (b.right, b.bottom)
+}
+fn redraw(hwnd: HWND) {
+    unsafe {
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+fn command(hwnd: HWND, sys: u32) {
+    unsafe {
+        PostMessageW(hwnd, WM_SYSCOMMAND, sys as usize, 0);
+    }
+}
+fn window_command(k: Hit, zoom: bool) -> Option<u32> {
+    match k {
+        Close => Some(SC_CLOSE),
+        Minimize => Some(SC_MINIMIZE),
+        Maximize => Some(if zoom { SC_RESTORE } else { SC_MAXIMIZE }),
+        _ => None,
+    }
+}
+
+struct State {
+    hwnd: HWND,
+    app: App,
+    ui: Ui,
+    canvas: Option<Canvas>,
+    edit: HWND,
+    font: HFONT,
+    edit_dpi: u32,
+    line_height: i32,
+    brush: HBRUSH,
+    icons: [HICON; 2],
+    closing: bool,
+}
+impl State {
+    fn new(hwnd: HWND, mut app: App) -> Self {
+        app.sink.window = hwnd as usize;
+        Self {
+            hwnd,
+            app,
+            ui: Ui::default(),
+            canvas: None,
+            edit: null_mut(),
+            font: null_mut(),
+            edit_dpi: 0,
+            line_height: 0,
+            brush: null_mut(),
+            icons: [null_mut(); 2],
+            closing: false,
+        }
+    }
+    fn icons(&mut self) {
+        unsafe {
+            let dpi = GetDpiForWindow(self.hwnd);
+            for (i, sz) in [16, 40].into_iter().enumerate() {
+                let icon = Canvas::window_icon(px(sz, dpi), self.app.settings.theme);
+                if !icon.is_null() {
+                    SendMessageW(self.hwnd, WM_SETICON, i, icon as isize);
+                    if !self.icons[i].is_null() {
+                        DestroyIcon(self.icons[i]);
+                    }
+                    self.icons[i] = icon;
+                }
+            }
+        }
+    }
+    fn layout(&mut self) {
+        let (w, h) = window_area(self.hwnd);
+        if w < 1 || h < 1 {
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(1);
+        self.ui.zoom = unsafe { IsZoomed(self.hwnd) != 0 };
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::new(w, h, dpi));
+        canvas.resize(w, h, dpi);
+        view::render(canvas, &mut self.ui, &self.app);
+        if !self.edit.is_null() {
+            self.position_editor(dpi);
+        }
+    }
+    // A single-line Windows EDIT starts at the top of its window. Center its
+    // actual line box in the same field used to render the inactive value.
+    fn position_editor(&mut self, dpi: u32) {
+        let b = self.ui.editor;
+        unsafe {
+            if self.edit_dpi != dpi {
+                let font = CreateFontW(
+                    -px(14, dpi),
+                    0,
+                    0,
+                    0,
+                    400,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    5,
+                    0,
+                    w!("Segoe UI"),
+                );
+                SendMessageW(self.edit, WM_SETFONT, font as usize, 0);
+                DeleteObject(self.font);
+                self.font = font;
+                self.edit_dpi = dpi;
+                let dc = GetDC(self.edit);
+                let old = SelectObject(dc, font);
+                let mut metrics = TEXTMETRICW::default();
+                GetTextMetricsW(dc, &mut metrics);
+                SelectObject(dc, old);
+                ReleaseDC(self.edit, dc);
+                self.line_height = metrics.tmHeight.max(px(14, dpi));
+            }
+            let y = (px(b.y, dpi) + px(b.bottom(), dpi) - self.line_height + 1) / 2;
+            SetWindowPos(
+                self.edit,
+                null_mut(),
+                px(b.x, dpi),
+                y,
+                px(b.right(), dpi) - px(b.x, dpi),
+                self.line_height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    fn begin_edit(&mut self, field: Field) {
+        if self.app.busy {
+            return;
+        }
+        self.ui.active = Some(field);
+        self.ui.keyboard = false;
+        self.layout();
+        let theme = self.app.settings.theme.colors();
+        let initial = match field {
+            Link => self.app.url.clone(),
+            Name => self.app.advanced.name.clone(),
+            Start => time(self.app.from),
+            End => time(self.app.to),
+        };
+        let b = self.ui.editor;
+        unsafe {
+            let dpi = GetDpiForWindow(self.hwnd);
+            self.brush = CreateSolidBrush(rgb(theme.input));
+            let align = if matches!(field, Start | End) {
+                ES_CENTER
+            } else {
+                ES_LEFT
+            };
+            self.edit = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                wide(&initial).as_ptr(),
+                WS_CHILD | (ES_AUTOHSCROLL | align) as u32,
+                px(b.x, dpi),
+                px(b.y, dpi),
+                px(b.w, dpi),
+                px(b.h, dpi),
+                self.hwnd,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if self.edit.is_null() {
+                self.end_edit(false);
+                return;
+            }
+            self.position_editor(dpi);
+            SendMessageW(
+                self.edit,
+                EM_LIMITTEXT,
+                match field {
+                    Link => 16384,
+                    Name => 90,
+                    _ => 16,
+                },
+                0,
+            );
+            ShowWindow(self.edit, SW_SHOW);
+            SetFocus(self.edit);
+            SendMessageW(self.edit, EM_SETSEL, 0, -1);
+        }
+    }
+    fn value(&self) -> String {
+        unsafe {
+            let mut text = vec![0u16; GetWindowTextLengthW(self.edit) as usize + 1];
+            let count = GetWindowTextW(self.edit, text.as_mut_ptr(), text.len() as i32);
+            String::from_utf16_lossy(&text[..count as usize])
+        }
+    }
+    fn end_edit(&mut self, apply: bool) {
+        let Some(k) = self.ui.active.take() else {
+            return;
+        };
+        let text = if apply && !self.edit.is_null() {
+            self.value()
+        } else {
+            String::new()
+        };
+        unsafe {
+            KillTimer(self.hwnd, TYPING);
+            if !self.edit.is_null() {
+                if GetFocus() == self.edit {
+                    SetFocus(self.hwnd);
+                }
+                DestroyWindow(self.edit);
+                self.edit = null_mut();
+            }
+            DeleteObject(self.font);
+            DeleteObject(self.brush);
+            self.brush = null_mut();
+            self.font = null_mut();
+            self.edit_dpi = 0;
+        }
+        if !apply {
+            return;
+        }
+        match k {
+            Link if text.trim().is_empty() => self.app.clear(),
+            Link if text != self.app.url => self.app.inspect(&text),
+            Name => self.app.advanced.name = text.trim().to_owned(),
+            Start | End => match parse_time(&text) {
+                Some(t) => self.app.set_range(k == Start, t),
+                None => self.app.note("Enter seconds, mm:ss or hh:mm:ss.", true),
+            },
+            _ => {}
+        }
+    }
+    fn paste(&mut self) {
+        if self.app.busy || self.ui.modal {
+            return;
+        }
+        self.end_edit(false);
+        self.ui.menu = None;
+        match clipboard_win::get_clipboard_string() {
+            Ok(text) => self.app.inspect(&text),
+            Err(_) => self.app.note("Copy a video or audio link first.", true),
+        }
+    }
+    fn slide(&mut self, forward: bool) {
+        self.ui.change_page(forward, animate());
+        if self.ui.motion.is_some() {
+            unsafe {
+                SetTimer(self.hwnd, SLIDE, 15, None);
+            }
+        }
+    }
+    fn activate(&mut self, id: Hit) {
+        if let Some(cmd) = window_command(id, self.ui.zoom) {
+            command(self.hwnd, cmd);
+            return;
+        }
+        let a = &mut self.app;
+        match id {
+            Folder | Reveal => {
+                let mut cmd = Command::new("explorer.exe");
+                if id == Reveal
+                    && let Some(f) = &a.saved
+                    && f.is_file()
+                {
+                    cmd.arg("/select,").arg(f);
+                } else if a.settings.folder.is_dir() {
+                    cmd.arg(&a.settings.folder);
+                } else {
+                    a.note("Choose an available download folder.", true);
+                    return;
+                }
+                if cmd.spawn().is_err() {
+                    a.note("Couldn’t open the folder.", true)
+                }
+            }
+            Settings | Dismiss => {
+                self.ui.modal = !self.ui.modal;
+                self.ui.menu = None;
+                self.ui.focus = if self.ui.modal {
+                    Theme(a.settings.theme)
+                } else {
+                    Settings
+                };
+            }
+            Theme(color) => {
+                a.settings.theme = color;
+                a.persist();
+                unsafe {
+                    PostMessageW(self.hwnd, REICON, 0, 0);
+                }
+            }
+            Overlay => {
+                self.ui.modal = false;
+                self.ui.menu = None;
+                self.ui.focus = Blank;
+            }
+            Edit(k) => self.begin_edit(k),
+            Paste => self.paste(),
+            Clear => a.clear(),
+            Retry => a.inspect(&a.url.clone()),
+            Video | Audio if !a.busy => a.audio = id == Audio,
+            Select(kind) => self.ui.menu = Some((kind, a.choices(kind).1)),
+            Item(i) => {
+                if let Some((kind, _)) = self.ui.menu.take() {
+                    a.choose(kind, i);
+                    self.ui.focus = Select(kind);
+                }
+            }
+            More | Back => self.slide(id == More),
+            Metadata if !a.busy => a.advanced.metadata = !a.advanced.metadata,
+            ResetAdvanced if !a.busy => a.reset_advanced(),
+            Choose if !a.busy => unsafe {
+                PostMessageW(self.hwnd, PICK, 0, 0);
+            },
+            Reset if !a.busy => {
+                a.set_range(true, 0.);
+                a.set_range(false, a.duration());
+            }
+            Play => {
+                if a.playing {
+                    a.stop_preview()
+                } else {
+                    a.preview(true)
+                }
+            }
+            Download if a.busy => {
+                a.cancel();
+                a.note("Canceling…", false);
+            }
+            Download if self.edit.is_null() => a.download(),
+            _ => {}
+        }
+    }
+    fn drag(&mut self, x: i32, y: i32) {
+        match self.ui.down {
+            Handle(first) => {
+                let b = self.ui.track;
+                self.app
+                    .set_range(first, (x - b.x) as f64 * self.app.duration() / b.w as f64);
+            }
+            Scroll => {
+                let b = self.ui.scroll_area;
+                let max = self.ui.max_scroll;
+                let knob = b.h * b.h / (max + b.h);
+                self.ui.scroll = ((y - b.y - knob / 2) * max / (b.h - knob).max(1)).clamp(0, max);
+            }
+            _ => {}
+        }
+    }
+    fn pointer(&mut self, msg: u32, l: LPARAM) {
+        let screen = matches!(msg, WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP);
+        let (x, y) = coords(self.hwnd, l, screen, unsafe { GetDpiForWindow(self.hwnd) });
+        let mut hit = self.ui.hit(x, y);
+        if matches!(msg, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) {
+            self.end_edit(!matches!(hit, Clear | Paste | Close));
+            self.ui.keyboard = false;
+            if hit == Track || matches!(hit, Handle(_)) {
+                let t = self.ui.track;
+                let a = &self.app;
+                let value = (x - t.x) as f64 / t.w as f64 * a.duration();
+                hit = Handle(if a.to - a.from < 26. * a.duration() / t.w as f64 {
+                    value <= (a.from + a.to) / 2.
+                } else {
+                    (value - a.from).abs() < (a.to - value).abs()
+                });
+            }
+            self.ui.down = hit;
+            self.ui.focus = hit;
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.drag(x, y);
+        } else if matches!(msg, WM_LBUTTONUP | WM_NCLBUTTONUP) {
+            let pressed = std::mem::take(&mut self.ui.down);
+            unsafe {
+                ReleaseCapture();
+            }
+            if pressed == hit {
+                self.activate(hit)
+            }
+        } else {
+            unsafe {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | if screen { TME_NONCLIENT } else { 0 },
+                    hwndTrack: self.hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+            }
+            if self.ui.down != Blank {
+                self.drag(x, y)
+            } else if self.ui.hover == hit {
+                return;
+            }
+        }
+        self.ui.hover = hit;
+        redraw(self.hwnd);
+    }
+    fn scroll(&mut self, delta: i32) {
+        self.end_edit(true);
+        if let Some((kind, i)) = self.ui.menu {
+            let next =
+                (i as i32 + delta.signum()).clamp(0, self.app.choices(kind).0.len() as i32 - 1);
+            self.ui.menu = Some((kind, next as usize));
+        } else if self.ui.advanced && !self.ui.modal {
+            self.ui.scroll = (self.ui.scroll + delta).clamp(0, self.ui.max_scroll);
+        }
+        redraw(self.hwnd)
+    }
+    fn key(&mut self, key: u16) -> bool {
+        let ctrl = held(VK_CONTROL);
+        let shift = held(VK_SHIFT);
+        if let Some(field) = self.ui.active {
+            match key {
+                VK_ESCAPE => self.end_edit(false),
+                VK_RETURN => self.end_edit(true),
+                VK_TAB => {
+                    self.end_edit(true);
+                    self.ui.travel(shift);
+                }
+                VK_A if ctrl => unsafe {
+                    SendMessageW(self.edit, EM_SETSEL, 0, -1);
+                },
+                VK_V if ctrl && field == Link => self.paste(),
+                _ => return false,
+            }
+        } else if let Some((kind, i)) = self.ui.menu {
+            match key {
+                VK_ESCAPE => {
+                    self.ui.menu = None;
+                    self.ui.focus = Select(kind);
+                }
+                VK_UP => self.scroll(-1),
+                VK_DOWN => self.scroll(1),
+                VK_RETURN | VK_SPACE => self.activate(Item(i)),
+                _ => {}
+            }
+        } else {
+            let focus = self.ui.focus;
+            match key {
+                VK_V if ctrl => self.paste(),
+                VK_L if ctrl && !self.ui.modal => self.begin_edit(Link),
+                VK_ESCAPE if self.ui.modal => self.activate(Dismiss),
+                VK_ESCAPE if self.ui.advanced => self.slide(false),
+                VK_ESCAPE if self.app.playing => self.app.stop_preview(),
+                VK_ESCAPE if !self.app.busy => self.app.clear(),
+                VK_TAB => self.ui.travel(shift),
+                VK_F1 => self.activate(Settings),
+                VK_RETURN | VK_SPACE if self.ui.bounds(focus).is_some() => self.activate(focus),
+                VK_SPACE if !self.ui.modal && self.ui.bounds(Play).is_some() => self.activate(Play),
+                VK_PRIOR | VK_NEXT if self.ui.advanced => {
+                    self.scroll(if key == VK_PRIOR { -174 } else { 174 })
+                }
+                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END
+                    if matches!(focus, Handle(_)) && !self.ui.modal =>
+                {
+                    let first = focus == Handle(true);
+                    let current = if first { self.app.from } else { self.app.to };
+                    let step = if shift { 1. } else { 0.01 };
+                    self.app.set_range(
+                        first,
+                        match key {
+                            VK_HOME => 0.,
+                            VK_END => self.app.duration(),
+                            VK_LEFT | VK_DOWN => current - step,
+                            _ => current + step,
+                        },
+                    );
+                }
+                _ => return false,
+            }
+        }
+        redraw(self.hwnd);
+        true
+    }
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        self.app.cancel();
+        self.app.stop_preview();
+        self.end_edit(false);
+        for icon in self.icons {
+            if !icon.is_null() {
+                unsafe {
+                    DestroyIcon(icon);
+                }
+            }
+        }
+    }
+}
+
+// The client covers the *entire* window. Windows still owns move/resize,
+// keyboard system commands, multi-monitor work areas and snapping.
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: message-specific pointers provided by user32 are only used for the
+    // duration of that message. The UI thread installs a stable RefCell at create
+    // time and removes it before the box goes away. Never borrow across DefWindowProc.
+    unsafe {
+        match msg {
+            WM_NCCALCSIZE => return 0,
+            WM_NCACTIVATE => return 1,
+            WM_NCPAINT | WM_ERASEBKGND => return 1,
+            WM_GETMINMAXINFO => {
+                let bounds = &mut *(l as *mut MINMAXINFO);
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(monitor, &mut mi) != 0 {
+                    let b = mi.rcWork;
+                    bounds.ptMaxPosition = POINT {
+                        x: b.left - mi.rcMonitor.left,
+                        y: b.top - mi.rcMonitor.top,
+                    };
+                    bounds.ptMaxSize = POINT {
+                        x: b.right - b.left,
+                        y: b.bottom - b.top,
+                    };
+                }
+                bounds.ptMinTrackSize = POINT {
+                    x: px(MIN_W, dpi),
+                    y: px(MIN_H, dpi),
+                };
+                return 0;
+            }
+            WM_DPICHANGED => {
+                let b = &*(l as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    b.left,
+                    b.top,
+                    b.right - b.left,
+                    b.bottom - b.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                PostMessageW(hwnd, REICON, 0, 0);
+                redraw(hwnd);
+                return 0;
+            }
+            WM_SIZE => {
+                redraw(hwnd);
+                return 0;
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return 0;
+            }
+            _ => {}
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<State>;
+        let Some(cell) = ptr.as_ref() else {
+            return DefWindowProcW(hwnd, msg, w, l);
+        };
+        if msg == PICK {
+            let folder = cell.borrow().app.settings.folder.clone();
+            EnableWindow(hwnd, 0);
+            let chosen = rfd::FileDialog::new()
+                .set_title("Save downloads to")
+                .set_directory(folder)
+                .pick_folder();
+            EnableWindow(hwnd, 1);
+            SetActiveWindow(hwnd);
+            if let Some(path) = chosen {
+                let mut s = cell.borrow_mut();
+                s.app.settings.folder = path;
+                s.app.persist();
+                redraw(hwnd)
+            }
+            return 0;
+        }
+        if msg == WM_COMMAND && (w >> 16) as u32 == EN_CHANGE {
+            SetTimer(hwnd, TYPING, 480, None);
+            return 0;
+        }
+        if let Ok(mut state) = cell.try_borrow_mut() {
+            let s = &mut *state;
+            match msg {
+                WM_NCHITTEST => {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let (x, y) = coords(hwnd, l, true, dpi);
+                    let (width, height) = window_area(hwnd);
+                    return hit_test(
+                        &s.ui,
+                        x,
+                        y,
+                        width * 96 / dpi as i32,
+                        height * 96 / dpi as i32,
+                    ) as isize;
+                }
+                WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK
+                    if w == HTMAXBUTTON as usize =>
+                {
+                    s.pointer(
+                        if msg == WM_NCLBUTTONDBLCLK {
+                            WM_NCLBUTTONDOWN
+                        } else {
+                            msg
+                        },
+                        l,
+                    );
+                    return 0;
+                }
+                WM_NCMOUSEMOVE if w == HTMAXBUTTON as usize => s.pointer(msg, l),
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                    s.pointer(msg, l);
+                    return 0;
+                }
+                WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                    s.ui.hover = Blank;
+                    redraw(hwnd);
+                    return 0;
+                }
+                WM_CAPTURECHANGED => {
+                    s.ui.down = Blank;
+                    redraw(hwnd);
+                    return 0;
+                }
+                WM_MOUSEWHEEL => {
+                    let delta = (w >> 16) as i16 as i32;
+                    s.scroll(-delta * 44 / 120);
+                    return 0;
+                }
+                WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
+                    let mut point = POINT::default();
+                    GetCursorPos(&mut point);
+                    ScreenToClient(hwnd, &mut point);
+                    let dpi = GetDpiForWindow(hwnd) as i32;
+                    let id = s.ui.hit(point.x * 96 / dpi, point.y * 96 / dpi);
+                    let cursor = match id {
+                        Handle(_) | Track => IDC_SIZEWE,
+                        Edit(_) => IDC_IBEAM,
+                        Blank | Overlay => IDC_ARROW,
+                        _ => IDC_HAND,
+                    };
+                    SetCursor(LoadCursorW(null_mut(), cursor));
+                    return 1;
+                }
+                WM_CTLCOLOREDIT => {
+                    let p = s.app.settings.theme.colors();
+                    SetTextColor(w as HDC, rgb(p.fg));
+                    SetBkColor(w as HDC, rgb(p.input));
+                    return s.brush as isize;
+                }
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let dc = BeginPaint(hwnd, &mut ps);
+                    if IsIconic(hwnd) == 0 {
+                        s.layout();
+                        if let Some(c) = &s.canvas {
+                            c.present(dc)
+                        }
+                    }
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
+                REICON => {
+                    s.icons();
+                    redraw(hwnd);
+                    return 0;
+                }
+                WAKE => {
+                    s.app.pump();
+                    if s.closing && !s.app.busy {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                    redraw(hwnd);
+                    return 0;
+                }
+                WM_TIMER if w == TYPING => {
+                    KillTimer(hwnd, TYPING);
+                    if s.ui.active == Some(Link) && crate::model::pasted(&s.value()).is_some() {
+                        s.end_edit(true);
+                        redraw(hwnd)
+                    }
+                    return 0;
+                }
+                WM_TIMER if w == SLIDE => {
+                    s.ui.tick();
+                    if s.ui.motion.is_none() {
+                        KillTimer(hwnd, SLIDE);
+                    }
+                    redraw(hwnd);
+                    return 0;
+                }
+                WM_CLOSE => {
+                    s.app.stop_preview();
+                    s.app.cancel();
+                    s.end_edit(false);
+                    if s.app.busy {
+                        s.closing = true;
+                        ShowWindow(hwnd, SW_HIDE);
+                        return 0;
+                    }
+                }
+                WM_CANCELMODE | WM_KILLFOCUS if w != s.edit as usize => {
+                    s.ui.menu = None;
+                    s.ui.down = Blank;
+                    redraw(hwnd);
+                }
+                _ => {}
+            }
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+
+struct Window {
+    hwnd: HWND,
+    state: Box<RefCell<State>>,
+}
+impl Window {
+    fn create(app: App) -> Result<Self, std::io::Error> {
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let class = w!("Kitclip.Native");
+            let descriptor = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: class,
+                ..Default::default()
+            };
+            if RegisterClassW(&descriptor) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(std::io::Error::last_os_error());
+            }
+            let dpi = GetDpiForSystem();
+            let mut work = RECT::default();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
+            let width = px(1024, dpi)
+                .min(work.right - work.left)
+                .max(px(MIN_W, dpi));
+            let height = px(740, dpi).min(work.bottom - work.top).max(px(MIN_H, dpi));
+            let hwnd = CreateWindowExW(
+                WS_EX_APPWINDOW,
+                class,
+                w!("Kitclip"),
+                WS_POPUP
+                    | WS_THICKFRAME
+                    | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_SYSMENU
+                    | WS_CLIPCHILDREN,
+                (work.left + work.right - width) / 2,
+                (work.top + work.bottom - height) / 2,
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let state = Box::new(RefCell::new(State::new(hwnd, app)));
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                (&*state as *const RefCell<State>) as isize,
+            );
+            let border = DWMWA_COLOR_NONE;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&raw const border).cast(),
+                4,
+            );
+            let corners = DWMWCP_ROUND;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const corners).cast(),
+                4,
+            );
+            // Never expose a default white client before the theme has been applied.
+            state.borrow_mut().icons();
+            state.borrow_mut().layout();
+            Ok(Self { hwnd, state })
+        }
+    }
+    fn dispatch(&self, m: &MSG) {
+        unsafe {
+            let edit = self.state.borrow().edit;
+            if m.message == WM_KEYDOWN
+                && (m.hwnd == self.hwnd || m.hwnd == edit)
+                && self.state.borrow_mut().key(m.wParam as u16)
+            {
+                return;
+            }
+            TranslateMessage(m);
+            DispatchMessageW(m);
+        }
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            if IsWindow(self.hwnd) != 0 {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let _graphics = Engine::start()?;
+    let base = std::env::current_exe()?.parent().unwrap().to_owned();
+    let root = dirs::data_local_dir().ok_or("No local application folder.")?;
+    let portable = base.join("portable.flag").is_file();
+    let data = if portable {
+        base.join("data")
+    } else {
+        root.join("Kitclip")
+    };
+    fs::create_dir_all(&data)?;
+    let config = data.join("settings.json");
+    let settings = if portable {
+        Preferences::read(&config)
+    } else {
+        Preferences::load(&config, &root.join("Clipline").join("settings.json"))
+    };
+    let window = Window::create(App::new(settings, config))?;
+    unsafe {
+        ShowWindow(window.hwnd, SW_SHOW);
+        UpdateWindow(window.hwnd);
+        let mut msg = MSG::default();
+        loop {
+            match GetMessageW(&mut msg, null_mut(), 0, 0) {
+                -1 => return Err(std::io::Error::last_os_error().into()),
+                0 => break,
+                _ => window.dispatch(&msg),
+            }
+        }
+    }
+    Ok(())
+}

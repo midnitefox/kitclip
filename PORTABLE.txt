@@ -1,0 +1,21 @@
+Kitclip for Windows x64
+
+Extract the whole archive to a writable folder and open Kitclip.exe.
+Keep the bin and licenses folders and portable.flag beside the app.
+All media tools are included. Kitclip saves your preferences in data.
+
+Paste a video or audio link with Ctrl+V. Choose the format, quality and
+save location. Drag the two timeline handles to trim, or click the times
+to type them. Reset returns to the full recording. For more controls,
+open Advanced options under Quality. The gear or F1 opens Settings.
+
+Use media you have permission to save. Links are sent to the source site
+when you paste them. Some sites require sign-in or limit previews.
+
+Included tools and upstream releases
+yt-dlp 2026.12.06   https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06
+FFmpeg 9.1          https://www.gyan.dev/ffmpeg/builds/
+FFmpeg source       https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+QuickJS-NG 0.18.0   https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0
+
+See the licenses folder for the tool licenses and build details.

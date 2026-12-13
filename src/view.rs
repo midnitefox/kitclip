@@ -1,0 +1,1045 @@
+//! Kitclip's custom controls. The hit list is built from the same rectangles
+//! we paint, including the moving/scrolling areas and the title bar.
+use crate::{
+    Color,
+    media::Container,
+    model::{App, Choice, Field, time},
+    paint::{CENTER, Canvas, LEFT, RIGHT, Rect, r},
+};
+use Field::*;
+use Hit::*;
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Hit {
+    #[default]
+    Blank,
+    Minimize,
+    Maximize,
+    Close,
+    Folder,
+    Settings,
+    Theme(Color),
+    Dismiss,
+    Edit(Field),
+    Clear,
+    Paste,
+    Play,
+    Video,
+    Audio,
+    Select(Choice),
+    Item(usize),
+    Back,
+    More,
+    ResetAdvanced,
+    Metadata,
+    Choose,
+    Reset,
+    Track,
+    Handle(bool),
+    Download,
+    Reveal,
+    Scroll,
+    Overlay,
+    Retry,
+}
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: u32,
+    card: u32,
+    foot: u32,
+    pub input: u32,
+    pub fg: u32,
+    sub: u32,
+    line: u32,
+    rim: u32,
+    over: u32,
+    selected: u32,
+    accent: u32,
+    on: u32,
+    muted: u32,
+    danger: u32,
+}
+impl Color {
+    pub fn colors(self) -> Palette {
+        match self {
+            Self::Dark => Palette {
+                bg: 0x09090b,
+                card: 0x19191b,
+                foot: 0x202023,
+                input: 0x232326,
+                fg: 0xf4f4f5,
+                sub: 0xaaaab4,
+                line: 0x303034,
+                rim: 0x424247,
+                over: 0x323236,
+                selected: 0x2d2d30,
+                accent: 0xe4e4e7,
+                on: 0x111113,
+                muted: 0x74747e,
+                danger: 0xff777c,
+            },
+            Self::Light => Palette {
+                bg: 0xf4f4f5,
+                card: 0xffffff,
+                foot: 0xfafafa,
+                input: 0xffffff,
+                fg: 0x18181b,
+                sub: 0x666670,
+                line: 0xe2e2e7,
+                rim: 0xdadade,
+                over: 0xededf0,
+                selected: 0xf2f2f3,
+                accent: 0x18181b,
+                on: 0xffffff,
+                muted: 0x8a8a93,
+                danger: 0xb91c1c,
+            },
+            Self::Mocha => Palette {
+                bg: 0x181825,
+                card: 0x1e1e2e,
+                foot: 0x242438,
+                input: 0x29293e,
+                fg: 0xcdd6f4,
+                sub: 0xa6adc8,
+                line: 0x343449,
+                rim: 0x45475a,
+                over: 0x39394f,
+                selected: 0x353348,
+                accent: 0xcba6f7,
+                on: 0x1e1e2e,
+                muted: 0x7f849c,
+                danger: 0xf38ba8,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Ui {
+    pub controls: Vec<(Hit, Rect)>,
+    pub hover: Hit,
+    pub focus: Hit,
+    pub down: Hit,
+    pub keyboard: bool,
+    pub active: Option<Field>,
+    pub modal: bool,
+    pub menu: Option<(Choice, usize)>,
+    pub advanced: bool,
+    pub slide: f32,
+    pub motion: Option<(Instant, f32)>,
+    pub scroll: i32,
+    pub max_scroll: i32,
+    pub scroll_area: Rect,
+    pub track: Rect,
+    pub editor: Rect,
+    pub zoom: bool,
+}
+impl Ui {
+    pub fn hit(&self, x: i32, y: i32) -> Hit {
+        self.controls
+            .iter()
+            .rev()
+            .find(|(_, b)| b.contains(x, y))
+            .map(|(h, _)| *h)
+            .unwrap_or_default()
+    }
+    pub fn bounds(&self, h: Hit) -> Option<Rect> {
+        self.controls
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == h)
+            .map(|(_, b)| *b)
+    }
+    pub fn tick(&mut self) -> bool {
+        let Some((start, from)) = self.motion else {
+            return false;
+        };
+        let t = (start.elapsed().as_secs_f32() / 0.185).min(1.);
+        let end = self.advanced as u8 as f32;
+        self.slide = from + (end - from) * (1. - (1. - t).powi(3));
+        if t >= 1. {
+            self.motion = None;
+            self.slide = end
+        }
+        true
+    }
+    pub fn change_page(&mut self, advanced: bool, animate: bool) {
+        self.advanced = advanced;
+        self.menu = None;
+        self.scroll = 0;
+        self.focus = if advanced { Back } else { More };
+        if animate {
+            self.motion = Some((Instant::now(), self.slide))
+        } else {
+            self.motion = None;
+            self.slide = advanced as u8 as f32;
+        }
+    }
+    pub fn travel(&mut self, backwards: bool) {
+        let mut list: Vec<_> = self
+            .controls
+            .iter()
+            .map(|q| q.0)
+            .filter(|k| !matches!(k, Overlay | Blank | Scroll | Track))
+            .collect();
+        if backwards {
+            list.reverse()
+        }
+
+        if !list.is_empty() {
+            let i = list
+                .iter()
+                .position(|&q| q == self.focus)
+                .map(|i| (i + 1) % list.len())
+                .unwrap_or(0);
+            self.focus = list[i];
+            self.keyboard = true;
+        }
+    }
+}
+
+struct Scene<'a> {
+    c: &'a mut Canvas,
+    u: &'a mut Ui,
+    a: &'a App,
+    p: Palette,
+    limit: Option<Rect>,
+}
+impl Scene<'_> {
+    fn hot(&self, id: Hit) -> bool {
+        self.u.hover == id || self.u.down == id
+    }
+    fn control(&mut self, id: Hit, b: Rect) {
+        let b = self.limit.map_or(b, |v| v.intersect(b));
+        if b.h < 3 || b.w < 3 {
+            return;
+        }
+        self.u.controls.push((id, b));
+        if self.u.keyboard && self.u.focus == id {
+            let ring = b.inset(-2, -2);
+            self.c.panel(ring, 10, self.p.accent, self.p.card);
+        }
+    }
+    fn text(&mut self, b: Rect, s: &str) {
+        self.c.text(b, s, 14, false, self.p.fg, LEFT)
+    }
+    fn label(&mut self, b: Rect, s: &'static str) {
+        self.c.heading(b, s, 14, self.p.fg)
+    }
+    fn small(&mut self, b: Rect, s: &str) {
+        self.c.text(b, s, 13, false, self.p.sub, LEFT)
+    }
+    fn button(
+        &mut self,
+        id: Hit,
+        b: Rect,
+        title: &'static str,
+        icon: &'static str,
+        enabled: bool,
+        primary: bool,
+    ) {
+        let p = self.p;
+        if enabled {
+            self.control(id, b)
+        }
+        let hot = enabled && self.hot(id);
+        let (bg, border, fg) = if primary && enabled {
+            (if hot { p.fg } else { p.accent }, p.accent, p.on)
+        } else if primary {
+            (p.line, p.rim, p.muted)
+        } else {
+            (
+                if hot { p.over } else { p.input },
+                p.rim,
+                if enabled { p.fg } else { p.muted },
+            )
+        };
+        self.c.panel(b, 9, border, bg);
+        self.c.button_content(b, icon, title, 15, fg);
+    }
+    fn tool(&mut self, id: Hit, b: Rect, icon: &'static str) {
+        self.control(id, b);
+        let hot = self.hot(id);
+        if hot {
+            self.c
+                .fill(b, 7, if id == Close { 0xd62d43 } else { self.p.over })
+        }
+        self.c.icon(
+            b,
+            icon,
+            15,
+            if hot && id == Close {
+                0xffffff
+            } else {
+                self.p.fg
+            },
+        );
+    }
+    fn header(&mut self, w: i32) {
+        let p = self.p;
+        let m = 28;
+        self.c.logo(m - 1, 16, 32, self.a.settings.theme);
+        self.c.heading(r(m + 42, 12, 132, 40), "Kitclip", 21, p.fg);
+        self.button(
+            Folder,
+            r(w - 335, 15, 120, 34),
+            "Open folder",
+            "\u{e8b7}",
+            true,
+            false,
+        );
+        self.button(
+            Settings,
+            r(w - 207, 15, 34, 34),
+            "",
+            "\u{e713}",
+            true,
+            false,
+        );
+        self.c.fill(r(w - 157, 22, 1, 20), 0, p.line);
+        for (i, id) in [Minimize, Maximize, Close].iter().enumerate() {
+            let b = r(w - 145 + i as i32 * 44, 12, 42, 40);
+            self.control(*id, b);
+            let hot = self.hot(*id);
+            let x = b.cx();
+            let y = b.cy();
+            if hot {
+                self.c
+                    .fill(b, 8, if *id == Close { p.danger } else { p.over })
+            }
+            let fg = if *id == Close && hot { p.on } else { p.fg };
+            match id {
+                Minimize => self.c.line(x - 5, y, x + 5, y, 1.25, fg),
+                Maximize => {
+                    let bg = if hot { p.over } else { p.bg };
+                    if self.u.zoom {
+                        self.c.panel(r(x - 3, y - 6, 10, 10), 2, fg, bg);
+                        self.c.fill(r(x - 7, y - 4, 12, 12), 2, bg);
+                        self.c.panel(r(x - 6, y - 3, 10, 10), 2, fg, bg);
+                    } else {
+                        self.c.panel(r(x - 6, y - 6, 12, 12), 2, fg, bg)
+                    }
+                }
+                _ => {
+                    self.c.line(x - 5, y - 5, x + 5, y + 5, 1.25, fg);
+                    self.c.line(x + 5, y - 5, x - 5, y + 5, 1.25, fg);
+                }
+            }
+        }
+    }
+    fn field(&mut self, k: Field, b: Rect, text: &str, hint: &str, enabled: bool) {
+        let p = self.p;
+        let active = self.u.active == Some(k);
+        if enabled {
+            self.control(Edit(k), b)
+        }
+        self.c.panel(
+            b,
+            9,
+            if active {
+                p.accent
+            } else if self.hot(Edit(k)) && enabled {
+                p.sub
+            } else {
+                p.rim
+            },
+            p.input,
+        );
+        let mut t = b.inset(10, 0);
+        if k == Link {
+            self.c.icon(r(b.x + 9, b.y, 18, b.h), "\u{e71b}", 14, p.sub);
+            t.x += 23;
+            t.w -= 23;
+            if !text.is_empty() && enabled {
+                t.w -= 29;
+                self.tool(Clear, r(b.right() - 30, b.y + 3, 26, b.h - 6), "\u{e711}");
+            } else if !active && b.w >= 300 {
+                t.w -= 57;
+                self.c.text(
+                    r(b.right() - 69, b.y, 58, b.h),
+                    "Ctrl + V",
+                    12,
+                    false,
+                    p.sub,
+                    RIGHT,
+                );
+            }
+        }
+        if active {
+            self.u.editor = t
+        } else {
+            self.c.text(
+                t,
+                if text.is_empty() { hint } else { text },
+                14,
+                false,
+                if text.is_empty() || !enabled {
+                    p.sub
+                } else {
+                    p.fg
+                },
+                if matches!(k, Start | End) {
+                    CENTER
+                } else {
+                    LEFT
+                },
+            );
+        }
+    }
+    fn preview(&mut self, b: Rect) {
+        let a = self.a;
+        let p = self.p;
+        self.c.panel(b, 15, p.line, p.card);
+        let top = b.inset(17, 0);
+        self.field(
+            Link,
+            r(top.x, b.y + 17, top.w - 122, 34),
+            &a.url,
+            "Paste a video or audio link",
+            !a.busy,
+        );
+        self.button(
+            Paste,
+            r(top.right() - 112, b.y + 17, 112, 34),
+            "Paste link",
+            "\u{e77f}",
+            !a.busy,
+            true,
+        );
+        self.c.fill(r(b.x + 1, b.y + 67, b.w - 2, 1), 0, p.line);
+        let v = r(b.x + 1, b.y + 68, b.w - 2, b.h - 69);
+        self.c.clip(b.inset(1, 1), 14);
+        if let Some(m) = &a.media {
+            if let Some(f) = &a.frame {
+                self.c.fill(v, 0, 0x0b0b0e);
+                let k = (v.w as f32 / f.w as f32).min(v.h as f32 / f.h as f32);
+                let (w, h) = (
+                    (k * f.w as f32).round() as i32,
+                    (k * f.h as f32).round() as i32,
+                );
+                self.c.frame(r(v.cx() - w / 2, v.cy() - h / 2, w, h), f);
+            }
+            if !a.playing || a.frame.is_none() || self.hot(Play) {
+                let (fg, muted) = if a.frame.is_some() {
+                    self.c.shade(r(v.x, v.bottom() - 70, v.w, 70), 178);
+                    (0xffffff, 0xd9d9df)
+                } else {
+                    (p.fg, p.sub)
+                };
+                self.c.text(
+                    r(v.x + 18, v.bottom() - 63, v.w - 36, 22),
+                    format!("{}  ·  {}", m.source, m.creator).trim_end_matches([' ', '·']),
+                    13,
+                    false,
+                    muted,
+                    LEFT,
+                );
+                self.c.text(
+                    r(v.x + 18, v.bottom() - 41, v.w - 36, 26),
+                    &m.title,
+                    16,
+                    true,
+                    fg,
+                    LEFT,
+                );
+            }
+            if m.preview.is_some() && !a.busy {
+                self.control(Play, v);
+                if !a.playing || self.hot(Play) {
+                    let knob = r(v.cx() - 21, v.cy() - 21, 42, 42);
+                    self.c
+                        .fill(knob, 21, if self.hot(Play) { p.fg } else { p.accent });
+                    self.c.icon(
+                        knob,
+                        if a.playing { "\u{e769}" } else { "\u{e768}" },
+                        18,
+                        p.on,
+                    );
+                }
+            } else if a.frame.is_none() {
+                self.c.icon(
+                    r(v.x, v.cy() - 20, v.w, 40),
+                    if m.audio_only { "\u{e8d6}" } else { "\u{e714}" },
+                    26,
+                    p.sub,
+                );
+            }
+        } else {
+            let y = v.cy() - 49;
+            let icon = r(v.cx() - 19, y, 38, 38);
+            self.c.fill(icon, 10, p.over);
+            self.c.icon(
+                icon,
+                if a.loading {
+                    "\u{e917}"
+                } else if a.error {
+                    "\u{e7ba}"
+                } else {
+                    "\u{e714}"
+                },
+                18,
+                p.fg,
+            );
+            self.c.text(
+                r(v.x, y + 47, v.w, 24),
+                if a.loading {
+                    "Reading link…"
+                } else if a.error {
+                    "Couldn’t load media"
+                } else {
+                    "Media preview"
+                },
+                15,
+                true,
+                p.fg,
+                CENTER,
+            );
+            if a.error && !a.url.is_empty() {
+                self.button(
+                    Retry,
+                    r(v.cx() - 46, y + 78, 92, 30),
+                    "Try again",
+                    "",
+                    true,
+                    false,
+                )
+            } else {
+                self.c.text(
+                    r(v.x + 8, y + 73, v.w - 16, 23),
+                    if a.loading {
+                        "Checking formats and duration"
+                    } else {
+                        "Paste a link to see the title, duration and formats."
+                    },
+                    13,
+                    false,
+                    p.sub,
+                    CENTER,
+                );
+            }
+        }
+        self.c.reset_clip();
+    }
+    fn select(&mut self, kind: Choice, b: Rect, enabled: bool) {
+        let (labels, index) = self.a.choices(kind);
+        let p = self.p;
+        let id = Select(kind);
+        if enabled {
+            self.control(id, b)
+        }
+        self.c.panel(
+            b,
+            9,
+            if self.hot(id) && enabled {
+                p.sub
+            } else {
+                p.rim
+            },
+            p.input,
+        );
+        self.c.text(
+            r(b.x + 10, b.y, b.w - 35, b.h),
+            &labels[index],
+            14,
+            false,
+            if enabled { p.fg } else { p.muted },
+            LEFT,
+        );
+        self.c
+            .icon(r(b.right() - 27, b.y, 23, b.h), "\u{e70d}", 11, p.sub);
+    }
+    fn basic(&mut self, b: Rect) {
+        let a = self.a;
+        let p = self.p;
+        let g = ((b.h - 197) / 3).clamp(4, 26);
+        self.c
+            .heading(r(b.x, b.y, b.w, 24), "Download options", 16, p.fg);
+        let y = b.y + 24 + g;
+        self.label(r(b.x, y, b.w, 20), "Format");
+        let w = (b.w - 12) / 2;
+        for (i, id) in [Video, Audio].iter().enumerate() {
+            let audio = i == 1;
+            let active = audio == a.audio;
+            let enabled = !a.busy
+                && !a
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| if audio { m.silent } else { m.audio_only });
+            let t = r(b.x + i as i32 * (w + 12), y + 26, w, 58);
+            if enabled {
+                self.control(*id, t)
+            }
+            self.c.panel(
+                t,
+                10,
+                if active || self.hot(*id) && enabled {
+                    p.sub
+                } else {
+                    p.line
+                },
+                if active { p.selected } else { p.card },
+            );
+            self.c.panel(
+                r(t.x + 11, t.y + 12, 15, 15),
+                8,
+                if active { p.accent } else { p.rim },
+                if active { p.accent } else { p.input },
+            );
+            if active {
+                self.c.fill(r(t.x + 15, t.y + 16, 7, 7), 4, p.card);
+            }
+            self.c.heading(
+                r(t.x + 34, t.y + 12, w - 37, 15),
+                if audio { "Audio" } else { "Video" },
+                14,
+                if enabled { p.fg } else { p.muted },
+            );
+            let extra = match if audio {
+                a.audio_container
+            } else {
+                a.video_container
+            } {
+                Container::Auto if audio => "MP3",
+                Container::Auto => "Auto format",
+                Container::Mp4 => "MP4",
+                Container::Mkv => "MKV",
+                Container::Flac => "FLAC",
+                Container::Wav => "WAV",
+            };
+            self.small(r(t.x + 34, t.y + 29, w - 37, 20), extra);
+        }
+        let y = y + 84 + g;
+        self.label(r(b.x, y, b.w, 20), "Quality");
+        let q = r(b.x, y + 25, b.w, 32);
+        if a.audio && a.audio_container != Container::Auto {
+            self.small(q, "Lossless · source quality")
+        } else {
+            self.select(Choice::Quality, q, !a.busy)
+        }
+        let t = r(b.x, q.bottom() + g, b.w, 32);
+        self.control(More, t);
+        self.c
+            .panel(t, 9, p.rim, if self.hot(More) { p.over } else { p.input });
+        self.c.icon(r(t.x + 8, t.y, 20, t.h), "\u{e9e9}", 15, p.fg);
+        self.label(r(t.x + 34, t.y, t.w - 74, t.h), "Advanced options");
+        self.c
+            .icon(r(t.right() - 27, t.y, 22, t.h), "\u{e76c}", 12, p.sub);
+    }
+    fn advanced(&mut self, b: Rect) {
+        let p = self.p;
+        let a = self.a;
+        self.tool(Back, r(b.x - 3, b.y - 3, 30, 30), "\u{e72b}");
+        self.c
+            .heading(r(b.x + 33, b.y, b.w - 91, 24), "Advanced options", 15, p.fg);
+        self.button(
+            ResetAdvanced,
+            r(b.right() - 55, b.y - 2, 55, 28),
+            "Reset",
+            "",
+            !a.busy,
+            false,
+        );
+        let v = r(b.x, b.y + 36, b.w, b.h - 36);
+        self.u.scroll_area = v;
+        let content = if a.audio { 341 } else { 421 };
+        self.u.max_scroll = (content - v.h).max(0);
+        self.u.scroll = self.u.scroll.min(self.u.max_scroll);
+        let off = self.u.scroll;
+        self.c.clip(v, 0);
+        self.limit = Some(v);
+        let x = v.x + 2;
+        let w = v.w - 14;
+        let mut y = v.y + 2 - off;
+        self.label(r(x, y, w, 20), "File name");
+        self.field(
+            Name,
+            r(x, y + 25, w, 32),
+            &a.advanced.name,
+            "Use media title",
+            !a.busy,
+        );
+        y += 66;
+        self.label(
+            r(x, y, w, 20),
+            if a.audio {
+                "Audio format"
+            } else {
+                "Video container"
+            },
+        );
+        self.select(Choice::Container, r(x, y + 25, w, 32), !a.busy);
+        y += 66;
+        if !a.audio {
+            self.label(r(x, y, w, 20), "Clip mode");
+            self.select(Choice::Cut, r(x, y + 24, w, 32), !a.busy);
+            self.small(
+                r(x, y + 59, w, 20),
+                if a.advanced.fast_cut {
+                    "May start at an earlier keyframe."
+                } else {
+                    "Re-encode for accurate cuts."
+                },
+            );
+            y += 80;
+        }
+        let switch = r(x, y, w, 32);
+        if !a.busy {
+            self.control(Metadata, switch)
+        }
+        self.label(switch, "Embed metadata");
+        let on = a.advanced.metadata;
+        self.c.fill(
+            r(switch.right() - 38, y + 5, 38, 22),
+            11,
+            if on { p.accent } else { p.rim },
+        );
+        self.c.fill(
+            r(switch.right() - if on { 19 } else { 35 }, y + 8, 16, 16),
+            8,
+            if on { p.on } else { 0xffffff },
+        );
+        y += 46;
+        self.label(r(x, y, w, 21), "Speed limit");
+        self.select(Choice::Rate, r(x, y + 25, w, 32), !a.busy && !a.clipped());
+        y += 70;
+        self.label(r(x, y, w, 21), "Retries");
+        self.select(
+            Choice::Retries,
+            r(x, y + 25, w, 32),
+            !a.busy && !a.clipped(),
+        );
+        self.small(
+            r(x, y + 61, w, 22),
+            "Speed and retries apply to full downloads.",
+        );
+        self.limit = None;
+        self.c.reset_clip();
+        if self.u.max_scroll > 0 {
+            let h = v.h * v.h / content;
+            let knob = r(
+                v.right() - 5,
+                v.y + (v.h - h) * off / self.u.max_scroll,
+                5,
+                h,
+            );
+            self.control(Scroll, r(v.right() - 11, v.y, 12, v.h));
+            self.c.fill(r(knob.x, v.y, 5, v.h), 3, p.line);
+            self.c.fill(knob, 3, p.sub);
+        }
+    }
+    fn options(&mut self, b: Rect) {
+        let p = self.p;
+        let a = self.a;
+        self.c.panel(b, 15, p.line, p.card);
+        let footer = if b.h < 351 { 67 } else { 81 };
+        let area = r(b.x + 17, b.y + 16, b.w - 34, b.h - footer - 27);
+        if self.u.slide < 1. {
+            self.c.clip(b.inset(2, 2), 12);
+            let mut basic = area;
+            basic.x -= (b.w as f32 * self.u.slide).round() as i32;
+            if self.u.motion.is_some() {
+                self.limit = Some(Rect::default());
+            }
+            self.basic(basic);
+            self.c.reset_clip();
+            self.limit = None;
+        }
+        if self.u.slide > 0. {
+            let mut panel = area;
+            panel.x += ((1. - self.u.slide) * b.w as f32).round() as i32;
+            // Clip the incoming pane so it cannot paint over the window edge.
+            let state = self.c.save_state();
+            self.c.clip(b.inset(2, 2), 12);
+            let n = self.u.controls.len();
+            self.advanced(panel);
+            if self.u.motion.is_some() {
+                self.u.controls.truncate(n)
+            }
+            self.c.restore(state);
+        }
+        let y = b.bottom() - footer;
+        self.c.clip(b.inset(1, 1), 14);
+        self.c.fill(r(b.x, y, b.w, footer), 0, p.foot);
+        self.c.reset_clip();
+        self.c.fill(r(b.x + 1, y, b.w - 2, 1), 0, p.line);
+        let t = r(area.x, y + (footer - 54) / 2, area.w, 20);
+        self.label(t, "Save to");
+        let dir = r(t.x, t.y + 23, t.w, 32);
+        if !a.busy {
+            self.control(Choose, dir)
+        }
+        self.c.panel(
+            dir,
+            9,
+            p.rim,
+            if self.hot(Choose) && !a.busy {
+                p.over
+            } else {
+                p.input
+            },
+        );
+        self.c
+            .icon(r(dir.x + 8, dir.y, 18, dir.h), "\u{e8b7}", 14, p.sub);
+        self.c.text(
+            r(dir.x + 32, dir.y, dir.w - 60, dir.h),
+            &a.settings.folder.to_string_lossy(),
+            13,
+            false,
+            p.fg,
+            LEFT,
+        );
+        self.c
+            .icon(r(dir.right() - 28, dir.y, 24, dir.h), "\u{e712}", 14, p.sub);
+    }
+    fn timeline(&mut self, b: Rect) {
+        let p = self.p;
+        let a = self.a;
+        let d = a.duration();
+        let active = d > 0. && !a.busy;
+        self.c.panel(b, 15, p.line, p.card);
+        self.c
+            .icon(r(b.x + 15, b.y + 11, 22, 27), "\u{e8c6}", 16, p.fg);
+        self.c
+            .heading(r(b.x + 43, b.y + 10, 130, 28), "Clip range", 16, p.fg);
+        self.button(
+            Reset,
+            r(b.right() - 88, b.y + 10, 72, 28),
+            "Reset",
+            "\u{e7a7}",
+            active && a.clipped(),
+            false,
+        );
+        let track = r(b.x + 27, b.cy() - 6, b.w - 54, 5);
+        self.u.track = track;
+        if active {
+            self.control(Track, track.inset(-9, -16))
+        }
+        self.c.fill(track, 3, p.line);
+        for i in 0..=80 {
+            let h = if i % 10 == 0 {
+                8
+            } else if i % 5 == 0 {
+                6
+            } else {
+                3
+            };
+            self.c
+                .fill(r(track.x + i * track.w / 80, track.y + 12, 1, h), 0, p.rim);
+        }
+        let pos = |s: f64| track.x + (s / d * track.w as f64).round() as i32;
+        let start = if d > 0. { pos(a.from) } else { track.x };
+        let end = if d > 0. { pos(a.to) } else { track.right() };
+        if d > 0. {
+            self.c.fill(r(start, track.y, end - start, 5), 2, p.accent);
+        }
+        if a.playing && d > 0. {
+            self.c
+                .fill(r(pos(a.position), track.y - 8, 2, 26), 1, p.sub)
+        }
+        for (first, x) in [(true, start), (false, end)] {
+            let id = Handle(first);
+            let size = if active && self.hot(id) { 21 } else { 17 };
+            let center = track.cy();
+            let knob = r(x - size / 2, center - size / 2, size, size);
+            if active {
+                self.control(id, knob.inset(-5, -6));
+            }
+            self.c.fill(knob, 12, if active { p.accent } else { p.rim });
+            self.c.fill(knob.inset(2, 2), 10, p.card);
+        }
+        let y = b.bottom() - 48;
+        self.label(r(b.x + 18, y, 39, 32), "Start");
+        self.field(Start, r(b.x + 62, y, 110, 32), &time(a.from), "", active);
+        self.label(r(b.right() - 167, y, 39, 32), "End");
+        self.field(End, r(b.right() - 128, y, 110, 32), &time(a.to), "", active);
+        self.c.text(
+            r(b.cx() - 110, y, 220, 32),
+            &if a.clipped() {
+                format!("{} selected", time(a.to - a.from))
+            } else {
+                "Full length".into()
+            },
+            14,
+            false,
+            p.sub,
+            CENTER,
+        );
+    }
+    fn footer(&mut self, b: Rect) {
+        let p = self.p;
+        let a = self.a;
+        self.c.fill(r(b.x, b.y, b.w, 1), 0, p.line);
+        if a.busy {
+            self.c.fill(
+                r(b.x, b.y, (a.progress * b.w as f64 / 100.) as i32, 3),
+                1,
+                p.accent,
+            );
+        }
+        let y = b.cy() - 17;
+        self.c.text(
+            r(b.x, y, b.w - if a.saved.is_some() { 311 } else { 174 }, 34),
+            &a.status,
+            14,
+            false,
+            if a.error { p.danger } else { p.sub },
+            LEFT,
+        );
+        if a.saved.is_some() {
+            self.button(
+                Reveal,
+                r(b.right() - 295, y, 127, 34),
+                "Show in folder",
+                "\u{e8b7}",
+                true,
+                false,
+            )
+        }
+        let label = if a.busy {
+            "Cancel"
+        } else if a.clipped() {
+            "Download clip"
+        } else if !a.audio {
+            "Download video"
+        } else {
+            match a.audio_container {
+                Container::Flac => "Download FLAC",
+                Container::Wav => "Download WAV",
+                _ => "Download MP3",
+            }
+        };
+        self.button(
+            Download,
+            r(b.right() - 157, y, 157, 34),
+            label,
+            if a.busy { "\u{e711}" } else { "\u{e896}" },
+            a.media.is_some(),
+            true,
+        );
+    }
+    fn modal(&mut self, w: i32, h: i32) {
+        let p = self.p;
+        self.c.shade(r(0, 63, w, h - 63), 106);
+        self.u
+            .controls
+            .retain(|(k, _)| matches!(k, Close | Minimize | Maximize | Settings));
+        self.u.controls.insert(0, (Overlay, r(0, 0, w, h)));
+        let b = r(w / 2 - 202, h / 2 - 155, 404, 310);
+        self.c.panel(b, 16, p.rim, p.card);
+        self.control(Blank, b);
+        self.c
+            .heading(r(b.x + 22, b.y + 14, 235, 32), "Settings", 19, p.fg);
+        self.tool(Dismiss, r(b.right() - 48, b.y + 13, 34, 34), "\u{e711}");
+        self.label(r(b.x + 22, b.y + 55, 200, 22), "Appearance");
+        for (i, (theme, name)) in [
+            (Color::Light, "Light"),
+            (Color::Dark, "Dark"),
+            (Color::Mocha, "Catppuccin Mocha"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let row = r(b.x + 20, b.y + 85 + i as i32 * 53, b.w - 40, 45);
+            let id = Theme(*theme);
+            let current = self.a.settings.theme == *theme;
+            self.control(id, row);
+            self.c.panel(
+                row,
+                10,
+                if current { p.accent } else { p.line },
+                if current || self.hot(id) {
+                    p.selected
+                } else {
+                    p.card
+                },
+            );
+            self.c.logo(row.x + 14, row.y + 10, 25, *theme);
+            self.label(r(row.x + 51, row.y, 219, row.h), name);
+            if current {
+                self.c.icon(
+                    r(row.right() - 38, row.y, 28, row.h),
+                    "\u{e73e}",
+                    16,
+                    p.accent,
+                )
+            }
+        }
+        self.c.fill(r(b.x + 20, b.y + 257, b.w - 40, 1), 0, p.line);
+        self.small(
+            r(b.x + 22, b.y + 262, 175, 40),
+            concat!("Kitclip ", env!("CARGO_PKG_VERSION")),
+        );
+        self.c.text(
+            r(b.right() - 182, b.y + 262, 160, 40),
+            "yt-dlp + FFmpeg",
+            13,
+            false,
+            p.sub,
+            RIGHT,
+        );
+    }
+    fn menu(&mut self, w: i32, h: i32, kind: Choice, index: usize) {
+        let Some(anchor) = self.u.bounds(Select(kind)) else {
+            self.u.menu = None;
+            return;
+        };
+        let p = self.p;
+        let (labels, _) = self.a.choices(kind);
+        let count = labels.len().min(9);
+        let height = count as i32 * 32 + 10;
+        let first = (index + 1).saturating_sub(count).min(labels.len() - count);
+        let y = if anchor.bottom() + height + 9 < h {
+            anchor.bottom() + 4
+        } else {
+            (anchor.y - height - 4).max(5)
+        };
+        let area = r(anchor.x, y, anchor.w, height);
+        self.c.panel(area, 11, p.rim, p.input);
+        self.u.controls.push((Overlay, r(0, 62, w, h - 62)));
+        for (i, s) in labels.iter().enumerate().skip(first).take(count) {
+            let row = r(area.x + 5, y + 5 + (i - first) as i32 * 32, area.w - 10, 32);
+            self.control(Item(i), row);
+            if self.hot(Item(i)) || i == index {
+                self.c.fill(row, 7, p.over)
+            }
+            self.text(row.inset(9, 0), s);
+            if i == index {
+                self.c
+                    .icon(r(row.right() - 31, row.y, 24, 32), "\u{e73e}", 14, p.accent);
+            }
+        }
+    }
+}
+
+pub fn render(c: &mut Canvas, u: &mut Ui, a: &App) {
+    let (w, h) = (c.width * 96 / c.dpi as i32, c.height * 96 / c.dpi as i32);
+    let p = a.settings.theme.colors();
+    c.clear(p.bg);
+    u.controls.clear();
+    let mut scene = Scene {
+        c,
+        u,
+        a,
+        p,
+        limit: None,
+    };
+    scene.header(w);
+    let body = (w - 56).min(1260);
+    let left = (w - body) / 2;
+    let gap = if h < 690 { 12 } else { 20 };
+    let timeline = (h / 5 + 16).clamp(146, 182);
+    let footer = if h < 690 { 56 } else { 72 };
+    let top = (h - 68 - 2 * gap - timeline - footer).clamp(314, 670);
+    let y = 68 + (h - 68 - 2 * gap - timeline - footer - top).max(0) / 2;
+    let side = (body * 38 / 100).clamp(306, 425);
+    scene.preview(r(left, y, body - side - gap, top));
+    scene.options(r(left + body - side, y, side, top));
+    scene.timeline(r(left, y + top + gap, body, timeline));
+    scene.footer(r(left, y + top + 2 * gap + timeline, body, footer));
+    if scene.u.modal {
+        scene.modal(w, h)
+    } else if let Some((kind, index)) = scene.u.menu {
+        scene.menu(w, h, kind, index)
+    }
+}

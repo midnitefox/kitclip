@@ -37,6 +37,60 @@ public final class Smoke extends Instrumentation {
         return null;
     }
 
+    private static void touchTargets(View view) {
+        if(view.getVisibility()!=View.VISIBLE)return;
+        if(view instanceof android.widget.Button || view instanceof android.widget.EditText || view instanceof Timeline){
+            int target=Math.round(48*view.getResources().getDisplayMetrics().density);
+            require(view.getWidth()>=target && view.getHeight()>=target,
+                    "Small touch target "+view.getClass().getSimpleName()+" "+view.getWidth()+"x"+view.getHeight());
+        }
+        if(view instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++)touchTargets(group.getChildAt(i));
+        }
+    }
+    private static void checkIcon(View root,String tag) {
+        View button=root.findViewWithTag(tag);
+        require(button.getContentDescription()!=null && ((TextView)button).getText().length()==0,
+                "Missing accessible icon button "+tag);
+        int w=button.getWidth(), h=button.getHeight();
+        Bitmap icon=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        button.draw(new Canvas(icon));
+        int base=Color.green(icon.getPixel(w/2,h/4));
+        int x0=w,y0=h,x1=0,y1=0;
+        for(int y=h/4;y<3*h/4;y++) for(int x=w/4;x<3*w/4;x++){
+            if(Math.abs(Color.green(icon.getPixel(x,y))-base)<65)continue;
+            x0=Math.min(x0,x);x1=Math.max(x1,x+1);
+            y0=Math.min(y0,y);y1=Math.max(y1,y+1);
+        }
+        icon.recycle();
+        require(x1-x0>w/6 && y1-y0>h/6 && Math.abs(x1+x0-w)<6 && Math.abs(y1+y0-h)<6,
+                "Missing or off-center "+tag);
+    }
+    private void chooseNight(Main activity,View view,String name) {
+        runOnMainSync(()->view.findViewWithTag("settings").performClick());
+        waitForIdleSync();
+        View sheet=activity.dialog.getWindow().getDecorView();
+        touchTargets(sheet);
+        View choice=find(sheet,name);
+        require(choice!=null,"Missing "+name);
+        runOnMainSync(choice::performClick);
+        waitForIdleSync();
+    }
+    private void slide(View view,boolean right){
+        runOnMainSync(()->{
+            View switcher=view.findViewWithTag("themeSwitch");
+            long when=android.os.SystemClock.uptimeMillis();
+            for(int a:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_MOVE,MotionEvent.ACTION_UP}){
+                float pos=(a==MotionEvent.ACTION_DOWN)==right?.4f:.6f;
+                MotionEvent e=MotionEvent.obtain(when,when+40,a,switcher.getWidth()*pos,switcher.getHeight()/2f,0);
+                switcher.dispatchTouchEvent(e);e.recycle();
+            }
+        });
+        waitForIdleSync();
+        ThemeSwitch current=view.findViewWithTag("themeSwitch");
+        require(current.isChecked()==right,"Switch failed");
+    }
     private void screen(String url) throws Exception {
         Intent intent=new Intent(getTargetContext(),Main.class).setAction(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT,"A sample ("+url+").")
@@ -63,28 +117,50 @@ public final class Smoke extends Instrumentation {
                 }
             }
         });
-        // A previous session can have saved any of the three themes.
-        String[] names={"Dark","Light","Mocha"};
-        java.util.HashSet<String> seen=new java.util.HashSet<>();
-        for(int cycle=0;cycle<names.length;cycle++){
-            String[] current={null};
-            runOnMainSync(()->{for(String n:names)if(find(view,n)!=null) current[0]=n;});
-            String name=current[0];
-            require(name!=null && seen.add(name),"theme transition");
+        chooseNight((Main)activity,view,"Dark");
+        for(String name:new String[]{"Dark","Light","Mocha"}){
+            if(name.equals("Light"))slide(view,true);
+            if(name.equals("Mocha"))chooseNight((Main)activity,view,"Catppuccin Mocha");
+            waitForIdleSync();
+            touchTargets(view);
             boolean[] range={false};
             runOnMainSync(()->range[0]=find(view,"00:15.00 selected")!=null && find(view,"Download clip")!=null);
             require(range[0],"dragged range lost in "+name);
             waitForIdleSync();
             Thread.sleep(300);
             Bitmap bmp=Bitmap.createBitmap(view.getWidth(),view.getHeight(),Bitmap.Config.ARGB_8888);
-            runOnMainSync(()->view.draw(new Canvas(bmp)));
+            runOnMainSync(()->{
+                view.draw(new Canvas(bmp));
+                checkIcon(view,"settings");checkIcon(view,"paste");
+            });
+            require(find(view,"Best available").getPaddingLeft()>0,"Quality padding lost");
             try(OutputStream f=new FileOutputStream(new File(getTargetContext().getFilesDir(),name+".png"))){
                 bmp.compress(Bitmap.CompressFormat.PNG,100,f);
             }
             bmp.recycle();
-            runOnMainSync(()->find(view,name).performClick());
         }
+        slide(view,true);
+        slide(view,false);
+        runOnMainSync(()->find(view,"Advanced options").performClick());
         waitForIdleSync();
+        View sheet=((Main)activity).dialog.getWindow().getDecorView();
+        touchTargets(sheet);
+        runOnMainSync(()->find(sheet,"Precise").performClick());
+        require(find(sheet,"Fast")!=null,"Switch cut mode");
+        runOnMainSync(()->find(sheet,"Done").performClick());
+        waitForIdleSync();
+        runOnMainSync(()->find(view,"Best available").performClick());
+        waitForIdleSync();
+        View menu=((Main)activity).dialog.getWindow().getDecorView();
+        touchTargets(menu);
+        runOnMainSync(()->find(menu,"Best available").performClick());
+        waitForIdleSync();
+        runOnMainSync(()->find(view,"Audio\nMP3").performClick());
+        require(find(view,"192 kbps")!=null,"Audio quality");
+        runOnMainSync(()->find(view,"Video\nMP4").performClick());
+        require(find(view,"Best available")!=null,"Video quality");
+        runOnMainSync(()->find(view,"Reset").performClick());
+        require(find(view,"Full length")!=null,"range reset");
         runOnMainSync(activity::finish);
     }
 
@@ -115,6 +191,12 @@ public final class Smoke extends Instrumentation {
                             diagnostic+=" "+term;
                 }
             });
+            if("ui".equals(scenario)){
+                screen(url);
+                report.putString("ui","shared URL, touch targets, drag, themes, options and reset");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
             Engine.Info media=engine.inspect(url);
             report.putString("source",media.duration+" seconds, "+media.heights.length+" choices");
             if(!live)require(Math.abs(media.duration-21)<0.15,"duration");
@@ -134,7 +216,7 @@ public final class Smoke extends Instrumentation {
                     }finally{probe.release();}
                 } finally {Engine.clean(work);}
             } else {
-                if(!"ui".equals(scenario)){
+                {
                     for(String name:new String[]{"full.mp4","clip.mp4","audio.mp3"}){
                         boolean audio=name.endsWith(".mp3"),full=name.startsWith("full");
                         Uri uri=engine.save(url,"Kitclip test",audio,audio?"192 kbps":"Best available",

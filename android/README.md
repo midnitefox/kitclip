@@ -1,6 +1,6 @@
 # Kitclip Android development build
 
-This prototype runs on the phone. It accepts shared text or a pasted link, inspects one recording, and saves an MP4 or MP3 through Android's Downloads collection. Use the handles or tap the times to trim. Tap the theme name to cycle through Dark, Light and Mocha.
+This prototype runs on the phone. It accepts shared text or a pasted link, inspects one recording, and saves an MP4 or MP3 through Android's Downloads collection. Use the handles or tap the times to trim. Tap or drag the switch towards the moon or sun for dark or light mode. Use Settings to choose Dark or Catppuccin Mocha for the moon side. The clipboard icon pastes a link. Advanced options lets you name the file and switch between precise and fast cuts for video clips.
 
 The shared Rust rules in `src/clip.rs` drive link recognition, timestamps and marker constraints on both platforms. The Android SDK provides the activity, text editing, drawing, share intents and file access. Java calls Rust through JNI. There is no WebView. The media processes are packaged in the APK and need no companion app.
 

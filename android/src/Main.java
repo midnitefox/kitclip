@@ -148,10 +148,10 @@ public final class Main extends Activity {
         fox.setImageResource(theme==0?R.drawable.fox:theme==1?R.drawable.fox_light:R.drawable.fox_mocha);
         header.addView(fox,dp(30),dp(30));
         flex(header,text("Kitclip",21,ui.fg,true),48,9);
-        switcher=new ThemeSwitch(this,theme==1,ui.input,ui.rim,ui.fg,ui.sub,ui.accent);
+        switcher=new ThemeSwitch(this,theme==1,ui);
         switcher.setTag("themeSwitch");
         switcher.setOnCheckedChangeListener((v,light)->changeTheme(light?1:night));
-        header.addView(switcher,dp(100),dp(48));
+        header.addView(switcher,dp(80),dp(48));
         Controls.Action settings=ui.new Action(null,Mark.GEAR,false,this::settings);
         settings.setTag("settings");
         settings.setContentDescription("Settings");

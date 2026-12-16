@@ -67,6 +67,55 @@ public final class Smoke extends Instrumentation {
         require(x1-x0>w/6 && y1-y0>h/6 && Math.abs(x1+x0-w)<6 && Math.abs(y1+y0-h)<6,
                 "Missing or off-center "+tag);
     }
+    private static void checkThemeSwitch(View view,String name){
+        ThemeSwitch control=view.findViewWithTag("themeSwitch");
+        int theme=name.equals("Dark")?0:name.equals("Light")?1:2;
+        Controls palette=new Controls(view.getContext(),theme);
+        int w=control.getWidth(),h=control.getHeight();
+        require(w>=palette.dp(48) && h>=palette.dp(48),"Small theme switch");
+        Bitmap bmp=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        control.draw(new Canvas(bmp));
+        for(int side:new int[]{-1,1}){
+            int center=Math.round(w/2f+side*17*view.getResources().getDisplayMetrics().density);
+            boolean selected=(side==1)==(theme==1);
+            int surface=selected?palette.accent:palette.input;
+            int ink=selected?palette.on:palette.sub;
+            int pixels=0,contrast=0;
+            for(int y=h/2-palette.dp(9);y<h/2+palette.dp(9);y++){
+                for(int x=center-palette.dp(9);x<center+palette.dp(9);x++){
+                    int value=Color.green(bmp.getPixel(x,y));
+                    int delta=Math.abs(value-Color.green(surface));
+                    contrast=Math.max(contrast,delta);
+                    if(selected?Math.abs(value-Color.green(ink))<=12:delta>28)pixels++;
+                }
+            }
+            require(pixels>6 && bmp.getPixel(center,h/2-palette.dp(11))==surface,
+                    name+" switch icon or thumb contrast");
+            if(!selected)require(contrast<Math.abs(Color.green(ink)-Color.green(surface)),
+                    name+" hint should stay muted");
+        }
+        require(bmp.getPixel(w/2,h/2)==palette.input,"Icons must share one track");
+        bmp.recycle();
+    }
+    private void checkMidSlide(View view){
+        ThemeSwitch t=view.findViewWithTag("themeSwitch");
+        boolean before=t.isChecked();
+        int w=t.getWidth(), h=t.getHeight();
+        Bitmap frame=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        runOnMainSync(()->{
+            long now=android.os.SystemClock.uptimeMillis();
+            for(int a:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_MOVE,MotionEvent.ACTION_CANCEL}){
+                float pos=a==MotionEvent.ACTION_DOWN?(before?.71f:.29f):.5f;
+                MotionEvent e=MotionEvent.obtain(now,now+20,a,pos*w,h/2f,0);
+                t.dispatchTouchEvent(e);e.recycle();
+                if(a==MotionEvent.ACTION_MOVE)t.draw(new Canvas(frame));
+            }
+        });
+        int center=Color.green(frame.getPixel(w/2,h/2));
+        int surface=Color.green(frame.getPixel(w/2,h/2-h/5));
+        require(Math.abs(center-surface)>100 && t.isChecked()==before,"Traveling icon or cancelled drag");
+        frame.recycle();
+    }
     private void chooseNight(Main activity,View view,String name) {
         runOnMainSync(()->view.findViewWithTag("settings").performClick());
         waitForIdleSync();
@@ -77,12 +126,16 @@ public final class Smoke extends Instrumentation {
         runOnMainSync(choice::performClick);
         waitForIdleSync();
     }
-    private void slide(View view,boolean right){
+    private void switchTheme(View view,boolean right,boolean drag){
         runOnMainSync(()->{
             View switcher=view.findViewWithTag("themeSwitch");
             long when=android.os.SystemClock.uptimeMillis();
-            for(int a:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_MOVE,MotionEvent.ACTION_UP}){
-                float pos=(a==MotionEvent.ACTION_DOWN)==right?.4f:.6f;
+            int[] events=drag?new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_MOVE,MotionEvent.ACTION_UP}:
+                    new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP};
+            for(int a:events){
+                // Tap the active thumb, or drag from the thumb to the opposite endpoint.
+                boolean atRight=!drag || a==MotionEvent.ACTION_DOWN?!right:right;
+                float pos=atRight?.71f:.29f;
                 MotionEvent e=MotionEvent.obtain(when,when+40,a,switcher.getWidth()*pos,switcher.getHeight()/2f,0);
                 switcher.dispatchTouchEvent(e);e.recycle();
             }
@@ -119,7 +172,7 @@ public final class Smoke extends Instrumentation {
         });
         chooseNight((Main)activity,view,"Dark");
         for(String name:new String[]{"Dark","Light","Mocha"}){
-            if(name.equals("Light"))slide(view,true);
+            if(name.equals("Light"))switchTheme(view,true,false);
             if(name.equals("Mocha"))chooseNight((Main)activity,view,"Catppuccin Mocha");
             waitForIdleSync();
             touchTargets(view);
@@ -133,14 +186,20 @@ public final class Smoke extends Instrumentation {
                 view.draw(new Canvas(bmp));
                 checkIcon(view,"settings");checkIcon(view,"paste");
             });
+            checkThemeSwitch(view,name);
+            checkMidSlide(view);
             require(find(view,"Best available").getPaddingLeft()>0,"Quality padding lost");
             try(OutputStream f=new FileOutputStream(new File(getTargetContext().getFilesDir(),name+".png"))){
                 bmp.compress(Bitmap.CompressFormat.PNG,100,f);
             }
             bmp.recycle();
         }
-        slide(view,true);
-        slide(view,false);
+        switchTheme(view,true,true);
+        switchTheme(view,false,true);
+        switchTheme(view,true,false);
+        switchTheme(view,false,false);
+        Thread.sleep(300);
+        checkThemeSwitch(view,"Mocha");
         runOnMainSync(()->find(view,"Advanced options").performClick());
         waitForIdleSync();
         View sheet=((Main)activity).dialog.getWindow().getDecorView();

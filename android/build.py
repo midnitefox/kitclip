@@ -10,7 +10,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
-from fetch import BUILD, CACHE, fetch
+from fetch import BUILD, CACHE, YTDLP, YTDLP_VERSION, fetch
 from native_build import PROJECT, TARGETS, native
 
 SDK = Path(os.environ['ANDROID_HOME'])
@@ -30,7 +30,8 @@ def assets(folder, abi, native_lib):
     with ZipFile(folder / 'unsigned.apk', 'a', ZIP_DEFLATED, compresslevel=3) as out:
         out.write(folder / 'classes.dex', 'classes.dex')
         out.write(native_lib, f'lib/{abi}/libkitclip.so')
-        out.write(CACHE / 'yt-dlp', 'assets/yt-dlp')
+        out.write(CACHE / YTDLP, 'assets/yt-dlp')
+        out.writestr('assets/engine-version', YTDLP_VERSION)
         for archive, name in [('library', 'python'), ('ffmpeg', 'ffmpeg')]:
             with ZipFile(CACHE / (archive + '.aar')) as aar:
                 for member in aar.namelist():

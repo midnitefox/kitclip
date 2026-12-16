@@ -14,6 +14,7 @@ import android.view.*;
 import android.view.inputmethod.*;
 import android.widget.*;
 import java.util.concurrent.*;
+import org.json.*;
 
 public final class Main extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -25,8 +26,12 @@ public final class Main extends Activity {
     private Engine.Info info;
     private Engine engine;
     private boolean saving, audio, fast, updating;
+    private boolean offer, checking;
+    private int checkId;
+    private JSONObject resume;
+    Callable<String> releaseCheck=()->Updates.check(Updates.version(this));
     private int qualityIndex;
-    private Uri saved;
+    Uri saved;
     private EditText link, from, to;
     private TextView headline, length, status, selected;
     private Button quality, advanced;
@@ -107,7 +112,12 @@ public final class Main extends Activity {
         night=getPreferences(0).getInt("night",theme==2?2:0);
         render();
         String shared=shared(getIntent());
+        JSONObject job=Updates.take(this);
         if(!shared.isEmpty()) accept(shared);
+        else if(job!=null && Intent.ACTION_MAIN.equals(getIntent().getAction())){
+            resume=job;
+            accept(job.optString("url"));
+        }
     }
     static String shared(Intent i){
         if(!Intent.ACTION_SEND.equals(i.getAction()) || !"text/plain".equals(i.getType())) return "";
@@ -258,7 +268,9 @@ public final class Main extends Activity {
         result=add(root,stack(false),48,4);
         flex(result,ui.new Action("Open",Mark.OPEN,false,()->open(false)),48,0);
         flex(result,ui.new Action("Share",Mark.SHARE,false,()->open(true)),48,10);
-        action=add(root,ui.new Action("",Mark.DOWNLOAD,true,this::perform),52,4);
+        action=add(root,ui.new Action("",Mark.DOWNLOAD,true,()->{
+            if(offer)checkForRetry();else perform();
+        }),52,4);
         action.setMinimumHeight(dp(52));
         setContentView(root);
         switcher.slideFrom(previous);
@@ -277,6 +289,11 @@ public final class Main extends Activity {
         selected.setText(trim.clipped()?Core.time(trim.end-trim.start)+" selected":"Full length");
         boolean canReset=!saving && trim.clipped();
         if(reset.isEnabled()!=canReset){reset.setEnabled(canReset);ui.style(reset,false);}
+        if(checking || offer){
+            action.setIcon(checking?Mark.CANCEL:Mark.RESET);
+            action.setText(checking?"Cancel":"Update and Retry");
+            return;
+        }
         action.setIcon(engine!=null?Mark.CANCEL:info==null || !next.isEmpty()?Mark.LINK:Mark.DOWNLOAD);
         action.setText(!next.isEmpty() && engine==null?"Read shared link":saving?"Cancel":engine!=null?"Cancel":info==null?"Read link":
                 trim.clipped()?"Download clip":audio?"Download MP3":"Download video");
@@ -366,6 +383,25 @@ public final class Main extends Activity {
             });
             add(pane,b,48,6);
         }
+        TextView note=add(pane,text(Updates.engine(this)+"  ·  Updated with Kitclip",14,ui.sub,false),-1,14);
+        Button check=add(pane,ui.row("Check for updates",Mark.RESET,null,()->{}),48,4);
+        check.setEnabled(engine==null && !checking);
+        check.setOnClickListener(v->{
+            Dialog current=dialog;
+            check.setEnabled(false);check.setText("Checking…");
+            checkRelease(tag->{
+                if(!current.isShowing())return;
+                check.setEnabled(true);
+                check.setText("Check for updates");
+                if(tag==null)note.setText("Could not check for updates. Try again.");
+                else if(tag.isEmpty())note.setText("No newer Android release available.");
+                else {
+                    note.setText("Kitclip "+tag+" is available.");
+                    check.setText("View update");
+                    check.setOnClickListener(b->openRelease(tag,false));
+                }
+            });
+        });
         showSheet();
     }
     private void chooseQuality(){
@@ -414,9 +450,10 @@ public final class Main extends Activity {
     private void stop(){
         handler.removeCallbacks(inspectLater);
         if(engine!=null) engine.cancel();
-        engine=null;saving=false;
+        engine=null;saving=false;checking=false;offer=false;checkId++;
     }
     private Engine start(String message){
+        offer=false;
         status.setText(message);
         Engine e=new Engine(this,s->handler.post(()->{if(engine!=null)status.setText(s);}));
         engine=e;refresh();return e;
@@ -427,6 +464,7 @@ public final class Main extends Activity {
         String source=Core.paste(link.getText().toString());
         if(source.isEmpty()){status.setText("Enter a valid link.");refresh();return;}
         unfocus();info=null;if(!source.equals(url))fileName="";url=source;qualityIndex=0;saved=null;
+        JSONObject pending=resume;resume=null;
         Engine task=start("Reading link…");
         worker.execute(()->{
             try{
@@ -435,6 +473,7 @@ public final class Main extends Activity {
                     if(task!=engine)return;
                     engine=null;info=data;audio=!data.video;
                     status.setText("");trim.reset(data.duration);refresh();
+                    if(pending!=null && pending.optBoolean("download"))restoreClip(pending);
                 });
             }catch(Exception e){failed(task,e);}
         });
@@ -443,12 +482,81 @@ public final class Main extends Activity {
         handler.post(()->{
             if(task!=engine)return;
             engine=null;saving=false;
-            status.setText(e instanceof Engine.Failure?e.getMessage():"Could not complete this request.");
-            refresh();
+            showFailure(e);
         });
     }
+    void showFailure(Exception e){
+        offer=next.isEmpty() && e instanceof Engine.Failure && Engine.EXTRACTOR.equals(e.getMessage());
+        status.setText(e instanceof Engine.Failure?e.getMessage():"Could not complete this request.");
+        refresh();
+    }
+    private void checkRelease(java.util.function.Consumer<String> done){
+        worker.execute(()->{
+            String result;
+            try{result=releaseCheck.call();}catch(Exception e){result=null;}
+            String tag=result;
+            handler.post(()->{if(!isFinishing() && !isDestroyed())done.accept(tag);});
+        });
+    }
+    private void checkForRetry(){
+        int token=++checkId;
+        offer=false;checking=true;saving=true;
+        status.setText("Checking for a Kitclip update…");refresh();
+        checkRelease(tag->{
+            if(token!=checkId)return;
+            checking=false;saving=false;
+            if(!next.isEmpty()){
+                status.setText("New shared link ready.");refresh();return;
+            }
+            if(tag==null){
+                offer=true;status.setText("Could not check for updates. Try again.");refresh();
+            }else if(tag.isEmpty()){
+                perform();
+            }else openRelease(tag,true);
+        });
+    }
+    private void openRelease(String tag,boolean retry){
+        try{
+            if(retry){
+                JSONObject job=new JSONObject().put("url",url).put("download",info!=null)
+                    .put("name",fileName).put("audio",audio).put("fast",fast)
+                    .put("quality",choices()[qualityIndex]).put("start",trim.start)
+                    .put("end",trim.clipped()?trim.end:0);
+                Updates.pending(this).edit().putLong("created",System.currentTimeMillis())
+                    .putLong("version",Updates.version(this)).putString("job",job.toString()).apply();
+                status.setText("Install the update and reopen Kitclip within 30 minutes to retry.");
+                refresh();
+            }
+            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(Updates.RELEASES+tag)));
+        }catch(ActivityNotFoundException|JSONException e){
+            if(retry){Updates.pending(this).edit().clear().apply();offer=true;refresh();}
+            Toast.makeText(this,"Could not open the update page.",Toast.LENGTH_SHORT).show();
+        }
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        // Returning without installing cancels the handoff.
+        if(Updates.pending(this).contains("job")){
+            Updates.pending(this).edit().clear().apply();
+            status.setText("Update not installed. You can retry the original request.");refresh();
+        }
+    }
+    private void restoreClip(JSONObject job){
+        audio=job.optBoolean("audio");
+        fast=job.optBoolean("fast");
+        fileName=job.optString("name");
+        int q=java.util.Arrays.asList(choices()).indexOf(job.optString("quality"));
+        double a=job.optDouble("start",0), b=job.optDouble("end",0);
+        if(q<0 || (audio?!info.audio:!info.video) || b>info.duration || (b>0 && a>=b)){
+            audio=!info.video;qualityIndex=0;
+            status.setText("The source changed. Check the format and clip range.");refresh();return;
+        }
+        qualityIndex=q;
+        if(b>0){trim.move(false,b);trim.move(true,a);}
+        refresh();perform();
+    }
     private void perform(){
-        if(engine!=null){stop();status.setText("Cancelled");refresh();return;}
+        if(engine!=null || checking){stop();status.setText("Cancelled");refresh();return;}
         if(!next.isEmpty()){String pending=next;next="";accept(pending);return;}
         if(info==null){inspect();return;}
         unfocus();saving=true;saved=null;

@@ -15,6 +15,7 @@ import org.json.*;
 // Each request owns its worker process. All I/O runs off the activity thread.
 final class Engine {
     interface Progress { void show(String status); default void diagnostic(String line) {} }
+    static final String EXTRACTOR="Could not read this source. A yt-dlp update may help.";
     static class Failure extends IOException {
         Failure(String message) { super(message); }
     }
@@ -158,7 +159,7 @@ final class Engine {
         Process p=builder.start();
         active=p;
         List<String> output=new ArrayList<>();
-        String error="Could not read this media. Try another public link.";
+        String error=EXTRACTOR;
         try (BufferedReader in=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {
             check();
             for (String line; (line=in.readLine())!=null;) {
@@ -166,7 +167,15 @@ final class Engine {
                 if (line.startsWith("KIT:")) output.add(line.substring(4));
                 else progress.diagnostic(line);
                 if (line.startsWith("PROGRESS:")) progress.show("Downloading  "+line.substring(9).trim());
-                if (line.contains("sign in") || line.contains("login required")) error="This post requires sign-in.";
+                if (line.startsWith("KIT:") || line.startsWith("PROGRESS:")) continue;
+                String msg=line.toLowerCase(Locale.ROOT);
+                if (msg.contains("sign in") || msg.contains("login") || msg.contains("age-restricted") ||
+                    msg.contains("private video") || msg.contains("cookies") || msg.contains("requires authentication"))
+                    error="This post requires sign-in.";
+                if (msg.contains("429") || msg.contains("too many requests")) error="Site rate limit. Try again later.";
+                if (msg.contains("permission denied")) error="Check access to the download folder.";
+                if (msg.contains("postprocessing") || msg.contains("ffmpeg exited")) error="Conversion failed. Try a different format.";
+                if (msg.contains("404") || msg.contains("video unavailable")) error="This media is unavailable.";
                 if (line.contains("No space left")) error="Not enough free space.";
                 if (line.contains("Unsupported URL")) error="This link is unsupported.";
                 if (line.contains("timed out")) error="Connection timed out. Try again.";

@@ -206,6 +206,8 @@ public final class Smoke extends Instrumentation {
         touchTargets(sheet);
         runOnMainSync(()->find(sheet,"Precise").performClick());
         require(find(sheet,"Fast")!=null,"Switch cut mode");
+        runOnMainSync(()->find(sheet,"Fast").performClick());
+        require(find(sheet,"Precise")!=null,"Restore precise cut mode");
         runOnMainSync(()->find(sheet,"Done").performClick());
         waitForIdleSync();
         runOnMainSync(()->find(view,"Best available").performClick());
@@ -218,9 +220,56 @@ public final class Smoke extends Instrumentation {
         require(find(view,"192 kbps")!=null,"Audio quality");
         runOnMainSync(()->find(view,"Video\nMP4").performClick());
         require(find(view,"Best available")!=null,"Video quality");
+        testUpdate((Main)activity,view);
         runOnMainSync(()->find(view,"Reset").performClick());
         require(find(view,"Full length")!=null,"range reset");
         runOnMainSync(activity::finish);
+    }
+
+    private void testUpdate(Main activity,View view) throws Exception {
+        String json="[{'tag_name':'v2','draft':false,'prerelease':false,'assets':["+
+                "{'state':'uploaded','name':'Kitclip-Android-arm64-v8a-3.apk'}]}]";
+        org.json.JSONArray rows=new org.json.JSONArray(json);
+        require(Updates.select(rows,"arm64-v8a",2).equals("v2"),"Android release");
+        require(Updates.select(rows,"arm64-v8a",3).isEmpty(),"same release");
+        require(Updates.select(rows,"x86_64",2).isEmpty(),"wrong ABI");
+        rows.getJSONObject(0).put("prerelease",true);
+        require(Updates.select(rows,"arm64-v8a",2).isEmpty(),"prerelease");
+        SharedPreferences p=Updates.pending(activity);
+        long current=Updates.version(activity);
+        for(long old:new long[]{current,current-1}){
+            p.edit().putString("job","{}").putLong("version",old)
+                .putLong("created",System.currentTimeMillis()).apply();
+            require((Updates.take(activity)!=null)==(old<current),"upgrade required");
+            require(Updates.take(activity)==null,"retry consumed once");
+        }
+        p.edit().putString("job","{}").putLong("version",current-1).putLong("created",1).apply();
+        require(Updates.take(activity)==null,"expired retry");
+        runOnMainSync(()->{
+            activity.releaseCheck=()->"";
+            activity.showFailure(new Engine.Failure("This post requires sign-in."));
+            require(find(view,"Update and Retry")==null,"login offered an update");
+            activity.showFailure(new Engine.Failure(Engine.EXTRACTOR));
+        });
+        waitForIdleSync();
+        touchTargets(view);
+        runOnMainSync(()->find(view,"Update and Retry").performClick());
+        Uri[] output={null};
+        for(int i=0;i<270 && output[0]==null;i++){
+            Thread.sleep(200);
+            runOnMainSync(()->output[0]=activity.saved);
+        }
+        require(output[0]!=null,"button failed to retry");
+        android.media.MediaMetadataRetriever probe=new android.media.MediaMetadataRetriever();
+        try{
+            probe.setDataSource(activity,output[0]);
+            long ms=Long.parseLong(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+            require(Math.abs(ms-15000)<200,"retried clip lost range");
+            report.putString("Update and Retry",ms+" ms, release filtering and one-time resume passed");
+        }finally{
+            probe.release();
+            activity.getContentResolver().delete(output[0],null,null);
+        }
     }
 
     @Override public void onStart(){

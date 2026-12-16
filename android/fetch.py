@@ -6,9 +6,11 @@ import subprocess
 BUILD = Path(__file__).resolve().parents[1] / 'target' / 'android'
 CACHE = BUILD / 'cache'
 MAVEN = 'https://repo.maven.apache.org/maven2/io/github/junkfood02/youtubedl-android'
+YTDLP_VERSION = '2026.12.12'
+YTDLP = f'yt-dlp-{YTDLP_VERSION}'
 TOOLS = {
-    'yt-dlp': ('https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp',
-               '72dc239eb5d7706361f166198753981d5353ef2d44672d0a5034a57ce595b26d'),
+    YTDLP: (f'https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/yt-dlp',
+            '64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf'),
     'library.aar': (f'{MAVEN}/library/0.18.1/library-0.18.1.aar',
                     '579b5fb480892b1abc2b218c2089699d52759cc8d7ba256bf876453f0365faef'),
     'ffmpeg.aar': (f'{MAVEN}/ffmpeg/0.18.1/ffmpeg-0.18.1.aar',

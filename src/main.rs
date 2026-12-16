@@ -9,6 +9,7 @@ mod preview;
 mod process;
 #[cfg(test)]
 mod tests;
+mod updater;
 mod view;
 
 #[cfg(test)]
@@ -35,6 +36,10 @@ enum Color {
 struct Settings {
     theme: Color,
     folder: PathBuf,
+    #[serde(default)]
+    night: Option<Color>,
+    #[serde(default)]
+    updates: updater::Preferences,
 }
 impl Settings {
     fn load(path: &Path, previous: &Path) -> Self {
@@ -60,6 +65,8 @@ impl Settings {
             .filter(|s| s.folder.is_absolute())
             .unwrap_or_else(|| Self {
                 theme: Color::default(),
+                night: None,
+                updates: updater::Preferences::default(),
                 folder: dirs::download_dir()
                     .or_else(dirs::home_dir)
                     .unwrap_or_else(std::env::temp_dir),

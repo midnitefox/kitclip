@@ -208,6 +208,7 @@ fn native_themes_window_and_controls() {
                 Maximize,
                 Close,
                 More,
+                ThemeSwitch,
                 Edit(Link),
                 Choose,
                 Select(Choice::Quality),
@@ -228,6 +229,11 @@ fn native_themes_window_and_controls() {
             }
         }
     }
+    s.activate(ThemeSwitch);
+    assert_eq!(s.app.settings.theme, Color::Light);
+    assert_eq!(Preferences::read(&s.app.config).night, Some(Color::Mocha));
+    s.activate(ThemeSwitch);
+    assert_eq!(s.app.settings.theme, Color::Mocha);
     s.activate(Theme(Color::Dark));
     s.ui.change_page(true, false);
     let mut c = Canvas::new(1024, 740, 96);
@@ -255,6 +261,14 @@ fn native_themes_window_and_controls() {
     view::render(&mut c, &mut s.ui, &s.app);
     assert!(s.ui.bounds(Paste).is_none());
     c.save("target/native-settings.png");
+    for id in [Daily, AutoInstall, KeepPrevious, Channel(true), CheckUpdate] {
+        let b = s.ui.bounds(id).expect("update controls");
+        assert_eq!(s.ui.hit(b.cx(), b.cy()), id);
+    }
+    s.activate(Channel(true));
+    s.activate(AutoInstall);
+    let saved = Preferences::read(&s.app.config);
+    assert!(saved.updates.nightly && !saved.updates.install);
     s.key(VK_ESCAPE);
     assert!(!s.ui.modal);
     assert_eq!(window_command(Maximize, true), Some(SC_RESTORE));
@@ -326,15 +340,42 @@ fn native_themes_window_and_controls() {
 #[test]
 #[ignore = "local FFmpeg video via tests/media.cjs"]
 fn fixture_native_window() {
+    native_clip(false);
+}
+
+#[test]
+#[ignore = "uses GitHub and a disposable copy of the bundled tools via tests/media.cjs"]
+fn live_native_update_retry() {
+    let expected = std::fs::canonicalize("target/updater-qa/test-app/bin").unwrap();
+    assert_eq!(crate::updater::bin().canonicalize().unwrap(), expected);
+    native_clip(true);
+}
+
+fn native_clip(retry: bool) {
+    use crate::model::Event;
     let _engine = Engine::start().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let a = isolated(dir.path());
     let win = Window::create(a).unwrap();
     let url = std::env::var("KITCLIP_FIXTURE").unwrap();
-    win.state
-        .borrow_mut()
-        .app
-        .inspect(&format!("Watch this ({url})"));
+    if retry {
+        let mut state = win.state.borrow_mut();
+        let s = &mut *state;
+        s.app.url = url.clone();
+        s.app
+            .sink
+            .send(Event::Loaded(Err(crate::process::SITE_CHANGED.into())));
+        s.app.pump();
+        s.layout();
+        let b = s.ui.bounds(UpdateRetry).expect("link update action");
+        s.activate(s.ui.hit(b.cx(), b.cy()));
+        assert!(s.app.busy && s.app.updating == Some(Request::Retry));
+    } else {
+        win.state
+            .borrow_mut()
+            .app
+            .inspect(&format!("Watch this ({url})"));
+    }
     let deadline = Instant::now() + Duration::from_secs(65);
     let mut downloading = false;
     let mut preview = false;
@@ -350,7 +391,7 @@ fn fixture_native_window() {
             let mut s = win.state.borrow_mut();
             s.app.pump();
             assert!(!s.app.error, "{}", s.app.status);
-            if !s.app.loading && !downloading {
+            if !s.app.busy && !s.app.loading && !downloading {
                 assert_eq!(s.app.duration(), 12.);
                 if !preview {
                     s.app.media.as_mut().unwrap().preview_muted = true;
@@ -366,11 +407,38 @@ fn fixture_native_window() {
                     }
                     s.ui.down = Blank;
                     assert!((s.app.from - 2.4).abs() < 0.04 && (s.app.to - 6.).abs() < 0.04);
-                    s.activate(Download);
+                    if retry {
+                        let s = &mut *s;
+                        assert_eq!(s.app.url, url);
+                        assert!(!s.app.settings.updates.version.is_empty());
+                        s.app.advanced.name = "kitclip-retry".into();
+                        s.app
+                            .sink
+                            .send(Event::Finished(Err(crate::process::EXTRACTOR_ERROR.into())));
+                        s.app.pump();
+                        let mut c = Canvas::new(1024, 740, 96);
+                        view::render(&mut c, &mut s.ui, &s.app);
+                        c.save("target/native-retry.png");
+                        let b = s.ui.bounds(UpdateRetry).expect("clip update action");
+                        s.activate(s.ui.hit(b.cx(), b.cy()));
+                        assert!(s.app.busy && s.app.updating == Some(Request::Retry));
+                    } else {
+                        s.activate(Download);
+                    }
                     downloading = true;
                 }
             }
             if let Some(path) = &s.app.saved {
+                if retry {
+                    assert!(path.starts_with(dir.path()));
+                    assert!(
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .contains("kitclip-retry")
+                    );
+                    assert!(!s.app.audio);
+                }
                 let measured = crate::tests::duration(path);
                 assert!((measured - 3.6).abs() < 0.15);
                 println!("Native preview decoded and saved a {measured:.3}s timeline clip");

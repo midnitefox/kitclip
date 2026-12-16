@@ -19,6 +19,14 @@ Use **Tab** to move between controls. With a marker focused, arrow keys adjust i
 
 The gear or **F1** opens Settings. **Dark** is the default. Light, Dark and Catppuccin Mocha each have their own fox colors. The portable app saves your theme and destination in `data/settings.json` beside the executable.
 
+## Theme switch and downloader updates (development build)
+
+Click or drag the switch beside the gear to move between Light and your chosen dark theme. Choose Dark or Mocha in Settings. The button carries the active icon.
+
+By default, Kitclip checks GitHub for stable yt-dlp releases once a day while the app is open. Update requests contain no media links. Kitclip verifies the publisher's signed checksums, checks the downloaded file and installs it when the downloader is idle. Only the copy in Kitclip's `bin` folder changes. In Settings you can turn off automatic checks or installation, opt into Nightly, check manually or roll back to the previous version. Rolling back pauses automatic installation.
+
+If the site stops returning usable media information, **Update and Retry** checks for a verified update and repeats the failed operation once, including when the downloader is already current. A failed update leaves your selection available. For a download failure, **Retry download** skips the update check.
+
 ## Advanced options
 
 Open **Advanced options** below Quality. Scroll inside the panel and press **Esc** or click the back arrow to return. Changes apply immediately for this session. The panel's **Reset** button leaves the clip range intact.
@@ -39,7 +47,7 @@ The Rust app draws its own controls and window frame using Win32 and GDI+. It us
 
 On Windows x64 with Rust, MSVC build tools and the Windows SDK, run `./Build.ps1` in PowerShell to create `dist/Kitclip.exe`. This standalone build looks for tools in a sibling `bin` folder, then beside the executable, then on PATH. It saves preferences under `%LOCALAPPDATA%\Kitclip` and can import previous Clipline settings.
 
-Run `./scripts/Portable.ps1` after building to create the portable folder and archive. Packaging uses curl and 7-Zip. The script pins [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06), [FFmpeg and FFprobe](https://www.gyan.dev/ffmpeg/builds/) and [QuickJS-NG](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0). It checks download hashes, includes upstream notices and tests the archive. The `portable.flag` file selects portable preferences.
+Run `./scripts/Portable.ps1` after building to create the portable folder and archive. Packaging uses curl and 7-Zip. The script pins [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12), [FFmpeg and FFprobe](https://www.gyan.dev/ffmpeg/builds/) and [QuickJS-NG](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0). It checks download hashes, includes upstream notices and tests the archive. The `portable.flag` file selects portable preferences.
 
 - `cargo test --release --locked -- --test-threads=1` checks links, preferences, hidden-window controls and rendered alignment at different display scales across all three themes.
 - `node tests/media.cjs` uses a twelve-second local video to exercise previews, clipping, downloads and cancellation. It requires Node.js and the media tools for development.

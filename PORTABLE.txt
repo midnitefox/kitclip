@@ -9,11 +9,16 @@ save location. Drag the two timeline handles to trim, or click the times
 to type them. Reset returns to the full recording. For more controls,
 open Advanced options under Quality. The gear or F1 opens Settings.
 
+The switch beside the gear toggles Light and your chosen dark theme.
+Settings controls daily GitHub checks, automatic installation of verified
+yt-dlp updates, the release channel and rollback. Update and Retry checks
+for a fix and repeats the failed operation with your current choices.
+
 Use media you have permission to save. Links are sent to the source site
 when you paste them. Some sites require sign-in or limit previews.
 
 Included tools and upstream releases
-yt-dlp 2026.12.06   https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06
+yt-dlp 2026.12.12   https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12
 FFmpeg 9.1          https://www.gyan.dev/ffmpeg/builds/
 FFmpeg source       https://github.com/FFmpeg/FFmpeg/commit/74e4393595
 QuickJS-NG 0.18.0   https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0

@@ -4,6 +4,7 @@ use crate::{
     Settings as Preferences,
     model::{App, Field, parse_time, time},
     paint::{Canvas, Engine, wide},
+    updater::Request,
     view::{self, Hit, Ui},
 };
 use Field::*;
@@ -34,6 +35,7 @@ const PICK: u32 = WM_APP + 13;
 const REICON: u32 = WM_APP + 14;
 const SLIDE: usize = 1;
 const TYPING: usize = 2;
+const UPDATES: usize = 3;
 const MIN_W: i32 = 760;
 const MIN_H: i32 = 610;
 #[cfg(test)]
@@ -381,7 +383,44 @@ impl State {
                     Settings
                 };
             }
+            ThemeSwitch => {
+                let next = if a.settings.theme == crate::Color::Light {
+                    a.settings.night.unwrap_or(crate::Color::Dark)
+                } else {
+                    crate::Color::Light
+                };
+                self.select_theme(next);
+            }
+            UpdateRetry => a.update(Request::Retry),
+            CheckUpdate => a.update(if a.available.is_some() {
+                Request::Install
+            } else {
+                Request::Check
+            }),
+            RollBack => a.update(Request::Rollback),
+            Daily | AutoInstall | KeepPrevious | Channel(_) if a.updating.is_none() => {
+                let prefs = &mut a.settings.updates;
+                match id {
+                    Daily => prefs.daily = !prefs.daily,
+                    AutoInstall => prefs.install = !prefs.install,
+                    KeepPrevious => prefs.backup = !prefs.backup,
+                    Channel(nightly) if nightly != prefs.nightly => {
+                        prefs.nightly = nightly;
+                        a.available = None;
+                        a.update_note = "Channel changed. Check for updates to apply.".into();
+                    }
+                    _ => {}
+                }
+                a.persist()
+            }
             Theme(color) => {
+                if color != crate::Color::Light {
+                    a.settings.night = Some(color)
+                } else if a.settings.theme == crate::Color::Mocha {
+                    a.settings.night = Some(crate::Color::Mocha)
+                }
+                self.ui.switch_motion = None;
+                self.ui.switch_drag = None;
                 a.settings.theme = color;
                 a.persist();
                 unsafe {
@@ -430,8 +469,25 @@ impl State {
             _ => {}
         }
     }
+    fn select_theme(&mut self, color: crate::Color) {
+        let from = self.ui.switch_position(self.app.settings.theme);
+        self.activate(Theme(color));
+        if animate() {
+            self.ui.switch_motion = Some((std::time::Instant::now(), from));
+            unsafe {
+                SetTimer(self.hwnd, SLIDE, 15, None);
+            }
+        }
+    }
     fn drag(&mut self, x: i32, y: i32) {
         match self.ui.down {
+            ThemeSwitch => {
+                if let (Some(start), Some(b)) = (self.ui.switch_press, self.ui.bounds(ThemeSwitch))
+                    && (self.ui.switch_drag.is_some() || (start - x).abs() > 3)
+                {
+                    self.ui.switch_drag = Some((0.5 + (x - b.cx()) as f32 / 34.).clamp(0., 1.));
+                }
+            }
             Handle(first) => {
                 let b = self.ui.track;
                 self.app
@@ -463,6 +519,9 @@ impl State {
                     (value - a.from).abs() < (a.to - value).abs()
                 });
             }
+            if hit == ThemeSwitch {
+                self.ui.switch_press = Some(x);
+            }
             self.ui.down = hit;
             self.ui.focus = hit;
             unsafe {
@@ -471,10 +530,24 @@ impl State {
             self.drag(x, y);
         } else if matches!(msg, WM_LBUTTONUP | WM_NCLBUTTONUP) {
             let pressed = std::mem::take(&mut self.ui.down);
+            let dragged = self.ui.switch_drag;
+            self.ui.switch_press = None;
             unsafe {
                 ReleaseCapture();
             }
-            if pressed == hit {
+            if pressed == ThemeSwitch
+                && let Some(v) = dragged
+            {
+                self.ui.switch_drag = Some(v);
+                let target = if v >= 0.5 {
+                    crate::Color::Light
+                } else if self.app.settings.theme == crate::Color::Mocha {
+                    crate::Color::Mocha
+                } else {
+                    self.app.settings.night.unwrap_or(crate::Color::Dark)
+                };
+                self.select_theme(target);
+            } else if pressed == hit {
                 self.activate(hit)
             }
         } else {
@@ -714,6 +787,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     return 0;
                 }
                 WM_CAPTURECHANGED => {
+                    s.ui.switch_press = None;
+                    s.ui.switch_drag = None;
                     s.ui.down = Blank;
                     redraw(hwnd);
                     return 0;
@@ -763,7 +838,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 WAKE => {
                     s.app.pump();
-                    if s.closing && !s.app.busy {
+                    if s.closing && !s.app.busy && s.app.updating.is_none() {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
                     redraw(hwnd);
@@ -777,9 +852,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                     return 0;
                 }
+                WM_TIMER if w == UPDATES => {
+                    if !s.closing && !s.ui.modal {
+                        s.app.schedule_update();
+                    }
+                    return 0;
+                }
                 WM_TIMER if w == SLIDE => {
                     s.ui.tick();
-                    if s.ui.motion.is_none() {
+                    if s.ui.motion.is_none() && s.ui.switch_motion.is_none() {
                         KillTimer(hwnd, SLIDE);
                     }
                     redraw(hwnd);
@@ -788,8 +869,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 WM_CLOSE => {
                     s.app.stop_preview();
                     s.app.cancel();
+                    s.app.stop_update();
                     s.end_edit(false);
-                    if s.app.busy {
+                    if s.app.busy || s.app.updating.is_some() {
                         s.closing = true;
                         ShowWindow(hwnd, SW_HIDE);
                         return 0;
@@ -797,6 +879,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 WM_CANCELMODE | WM_KILLFOCUS if w != s.edit as usize => {
                     s.ui.menu = None;
+                    s.ui.switch_press = None;
+                    s.ui.switch_drag = None;
                     s.ui.down = Blank;
                     redraw(hwnd);
                 }
@@ -931,6 +1015,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     unsafe {
         ShowWindow(window.hwnd, SW_SHOW);
         UpdateWindow(window.hwnd);
+        window.state.borrow_mut().app.schedule_update();
+        SetTimer(window.hwnd, UPDATES, 60_000, None);
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {

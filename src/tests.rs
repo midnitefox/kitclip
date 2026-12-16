@@ -49,6 +49,8 @@ fn imports_previous_preferences_only_on_first_launch() {
     let mut prefs = Settings {
         theme: Color::Light,
         folder: dir.path().join("My clips"),
+        night: None,
+        updates: Default::default(),
     };
     let original = serde_json::to_vec(&prefs).unwrap();
     fs::write(&previous, &original).unwrap();

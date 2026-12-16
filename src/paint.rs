@@ -301,6 +301,69 @@ impl Canvas {
             GdipDrawLineI(self.g, self.pen, x, y, a, b);
         }
     }
+    // The crescent and the sun share a disc. Slide the cutout clear of the
+    // disc before the rays grow, keeping a single icon on the moving thumb.
+    pub fn theme_symbol(&self, x: f32, y: f32, t: f32, color: u32, small: bool) {
+        let state = self.save_state();
+        let r = 7.2 - 3.6 * t;
+        let offset = 3.25 + 7. * t;
+        let d = offset * 2f32.sqrt();
+        let path = Shape::new();
+        unsafe {
+            GdipTranslateWorldTransform(self.g, x, y, MatrixOrderPrepend);
+            let scale = if small { 0.81 } else { 0.96 };
+            GdipScaleWorldTransform(self.g, scale, scale, MatrixOrderPrepend);
+            if d < 2. * r {
+                let angle = (d / (2. * r)).acos().to_degrees();
+                GdipAddPathArc(
+                    path.0,
+                    -r,
+                    -r,
+                    2. * r,
+                    2. * r,
+                    angle - 45.,
+                    360. - angle * 2.,
+                );
+                GdipAddPathArc(
+                    path.0,
+                    offset - r,
+                    -offset - r,
+                    2. * r,
+                    2. * r,
+                    135. + angle,
+                    -2. * angle,
+                );
+                GdipClosePathFigure(path.0);
+            } else {
+                GdipAddPathEllipse(path.0, -r, -r, r * 2., r * 2.);
+            }
+            GdipSetPenColor(self.pen, OPAQUE | color);
+            if small {
+                GdipSetPenWidth(self.pen, 1.55);
+                GdipDrawPath(self.g, self.pen, path.0);
+            } else {
+                GdipFillPath(self.g, self.brush(color), path.0);
+            }
+            if t > 0.55 {
+                let rays = (t - 0.55) / 0.45;
+                GdipSetPenWidth(self.pen, 1.65 * rays);
+                for i in 0..8 {
+                    let (sin, cos) =
+                        (i as f32 * std::f32::consts::FRAC_PI_4 + (rays - 1.) * 0.56).sin_cos();
+                    let outer = 6. + 2.1 * rays;
+                    GdipDrawLine(
+                        self.g,
+                        self.pen,
+                        cos * 6.,
+                        sin * 6.,
+                        cos * outer,
+                        sin * outer,
+                    );
+                }
+            }
+        }
+        self.restore(state)
+    }
     pub fn save_state(&self) -> u32 {
         let mut id = 0;
         unsafe {

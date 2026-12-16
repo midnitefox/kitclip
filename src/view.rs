@@ -20,6 +20,14 @@ pub enum Hit {
     Folder,
     Settings,
     Theme(Color),
+    ThemeSwitch,
+    Daily,
+    AutoInstall,
+    KeepPrevious,
+    Channel(bool),
+    CheckUpdate,
+    RollBack,
+    UpdateRetry,
     Dismiss,
     Edit(Field),
     Clear,
@@ -134,6 +142,9 @@ pub struct Ui {
     pub track: Rect,
     pub editor: Rect,
     pub zoom: bool,
+    pub switch_motion: Option<(Instant, f32)>,
+    pub switch_press: Option<i32>,
+    pub switch_drag: Option<f32>,
 }
 impl Ui {
     pub fn hit(&self, x: i32, y: i32) -> Hit {
@@ -151,7 +162,24 @@ impl Ui {
             .find(|(k, _)| *k == h)
             .map(|(_, b)| *b)
     }
+    pub fn switch_position(&self, theme: Color) -> f32 {
+        let end = if theme == Color::Light { 1. } else { 0. };
+        if let Some(x) = self.switch_drag {
+            return x;
+        }
+        if let Some((start, from)) = self.switch_motion {
+            let t = (start.elapsed().as_secs_f32() / 0.205).min(1.);
+            return from + (end - from) * t * t * (3. - 2. * t);
+        }
+        end
+    }
     pub fn tick(&mut self) -> bool {
+        if self
+            .switch_motion
+            .is_some_and(|(start, _)| start.elapsed().as_millis() >= 205)
+        {
+            self.switch_motion = None;
+        }
         let Some((start, from)) = self.motion else {
             return false;
         };
@@ -283,12 +311,44 @@ impl Scene<'_> {
         self.c.heading(r(m + 42, 12, 132, 40), "Kitclip", 21, p.fg);
         self.button(
             Folder,
-            r(w - 335, 15, 120, 34),
+            r(w - 413, 15, 120, 34),
             "Open folder",
             "\u{e8b7}",
             true,
             false,
         );
+        let track = r(w - 285, 15, 70, 34);
+        self.control(ThemeSwitch, track);
+        let color = self.a.settings.theme;
+        let t = self.u.switch_position(color);
+        self.c.panel(
+            track,
+            17,
+            if self.hot(ThemeSwitch) { p.sub } else { p.rim },
+            p.input,
+        );
+        let x = track.cx();
+        let y = track.cy();
+        let cx = x as f32 + (t - 0.5) * 34.;
+        let hint = if t < 0.5 { x + 17 } else { x - 17 };
+        let fade = (((hint as f32 - cx).abs() - 22.) / 12.).clamp(0., 1.);
+        if fade > 0. {
+            let component = |n: u32| {
+                let a = ((p.input >> n) & 255) as f32;
+                let b = ((p.sub >> n) & 255) as f32;
+                (a + (b - a) * fade * 0.82).round() as u32
+            };
+            self.c.theme_symbol(
+                hint as f32,
+                y as f32,
+                if t < 0.5 { 1. } else { 0. },
+                component(16) << 16 | component(8) << 8 | component(0),
+                true,
+            );
+        }
+        self.c
+            .fill(r(cx.round() as i32 - 14, y - 14, 28, 28), 14, p.accent);
+        self.c.theme_symbol(cx.round(), y as f32, t, p.on, false);
         self.button(
             Settings,
             r(w - 207, 15, 34, 34),
@@ -879,7 +939,18 @@ impl Scene<'_> {
         }
         let y = b.cy() - 17;
         self.c.text(
-            r(b.x, y, b.w - if a.saved.is_some() { 311 } else { 174 }, 34),
+            r(
+                b.x,
+                y,
+                b.w - if a.offer && a.media.is_some() {
+                    340
+                } else if a.saved.is_some() {
+                    311
+                } else {
+                    174
+                },
+                34,
+            ),
             &a.status,
             14,
             false,
@@ -895,6 +966,31 @@ impl Scene<'_> {
                 true,
                 false,
             )
+        }
+        if a.offer {
+            self.button(
+                UpdateRetry,
+                r(b.right() - 157, y, 157, 34),
+                if a.updating.is_some() {
+                    "Checking…"
+                } else {
+                    "Update and Retry"
+                },
+                "\u{e895}",
+                a.updating.is_none(),
+                true,
+            );
+            if a.media.is_some() {
+                self.button(
+                    Download,
+                    r(b.right() - 324, y, 157, 34),
+                    "Retry download",
+                    "",
+                    true,
+                    false,
+                );
+            }
+            return;
         }
         let label = if a.busy {
             "Cancel"
@@ -914,8 +1010,47 @@ impl Scene<'_> {
             r(b.right() - 157, y, 157, 34),
             label,
             if a.busy { "\u{e711}" } else { "\u{e896}" },
-            a.media.is_some(),
+            a.busy || a.media.is_some(),
             true,
+        );
+    }
+    fn preference(&mut self, id: Hit, b: Rect, name: &str, on: bool, enabled: bool) {
+        let p = self.p;
+        if enabled {
+            self.control(id, b)
+        }
+        self.c.text(
+            r(b.x + 2, b.y, b.w - 60, b.h),
+            name,
+            14,
+            false,
+            if enabled { p.fg } else { p.muted },
+            LEFT,
+        );
+        let track = r(b.right() - 40, b.cy() - 10, 38, 20);
+        self.c.fill(
+            track,
+            10,
+            if !enabled {
+                p.line
+            } else if on {
+                p.accent
+            } else if self.hot(id) {
+                p.sub
+            } else {
+                p.rim
+            },
+        );
+        self.c.fill(
+            r(track.x + if on { 21 } else { 3 }, track.y + 3, 14, 14),
+            7,
+            if !enabled {
+                p.muted
+            } else if on {
+                p.on
+            } else {
+                0xffffff
+            },
         );
     }
     fn modal(&mut self, w: i32, h: i32) {
@@ -923,56 +1058,139 @@ impl Scene<'_> {
         self.c.shade(r(0, 63, w, h - 63), 106);
         self.u
             .controls
-            .retain(|(k, _)| matches!(k, Close | Minimize | Maximize | Settings));
+            .retain(|(k, _)| matches!(k, Close | Minimize | Maximize | Settings | ThemeSwitch));
         self.u.controls.insert(0, (Overlay, r(0, 0, w, h)));
-        let b = r(w / 2 - 202, h / 2 - 155, 404, 310);
+        let b = r(w / 2 - 226, ((h - 488) / 2).max(66), 452, 488);
         self.c.panel(b, 16, p.rim, p.card);
         self.control(Blank, b);
-        self.c
-            .heading(r(b.x + 22, b.y + 14, 235, 32), "Settings", 19, p.fg);
-        self.tool(Dismiss, r(b.right() - 48, b.y + 13, 34, 34), "\u{e711}");
-        self.label(r(b.x + 22, b.y + 55, 200, 22), "Appearance");
+        let content = b.inset(20, 0);
+        let (x, y, width) = (content.x, content.y, content.w);
+        self.c.heading(r(x, y + 14, 235, 32), "Settings", 19, p.fg);
+        self.tool(Dismiss, r(b.right() - 48, y + 13, 34, 34), "\u{e711}");
+        self.label(r(x, y + 53, 200, 22), "Appearance");
         for (i, (theme, name)) in [
             (Color::Light, "Light"),
             (Color::Dark, "Dark"),
-            (Color::Mocha, "Catppuccin Mocha"),
+            (Color::Mocha, "Mocha"),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
-            let row = r(b.x + 20, b.y + 85 + i as i32 * 53, b.w - 40, 45);
-            let id = Theme(*theme);
-            let current = self.a.settings.theme == *theme;
+            let row = r(x + i as i32 * 140, y + 82, 132, 41);
+            let id = Theme(theme);
+            let chosen = self.a.settings.theme == theme;
             self.control(id, row);
             self.c.panel(
                 row,
                 10,
-                if current { p.accent } else { p.line },
-                if current || self.hot(id) {
+                if chosen { p.accent } else { p.line },
+                if chosen || self.hot(id) {
                     p.selected
                 } else {
                     p.card
                 },
             );
-            self.c.logo(row.x + 14, row.y + 10, 25, *theme);
-            self.label(r(row.x + 51, row.y, 219, row.h), name);
-            if current {
+            self.c.logo(row.x + 10, row.y + 10, 21, theme);
+            self.label(r(row.x + 39, row.y, 62, row.h), name);
+            if chosen {
                 self.c.icon(
-                    r(row.right() - 38, row.y, 28, row.h),
+                    r(row.right() - 28, row.y, 20, row.h),
                     "\u{e73e}",
-                    16,
+                    14,
                     p.accent,
-                )
+                );
             }
         }
-        self.c.fill(r(b.x + 20, b.y + 257, b.w - 40, 1), 0, p.line);
+        self.c.fill(r(x, y + 141, width, 1), 0, p.line);
+        let a = self.a;
+        let prefs = &a.settings.updates;
+        let idle = a.updating.is_none();
+        let ready = idle && !a.busy && !a.loading;
+        self.c
+            .heading(r(x, y + 155, 180, 25), "yt-dlp updates", 16, p.fg);
+        self.c.text(
+            r(x + 178, y + 155, width - 178, 25),
+            &prefs.version,
+            13,
+            false,
+            p.sub,
+            RIGHT,
+        );
         self.small(
-            r(b.x + 22, b.y + 262, 175, 40),
+            r(x, y + 182, width, 24),
+            if a.update_note.is_empty() {
+                "Updates only the downloader included with Kitclip."
+            } else {
+                &a.update_note
+            },
+        );
+        self.preference(
+            Daily,
+            r(x, y + 213, width, 34),
+            "Check daily",
+            prefs.daily,
+            idle,
+        );
+        self.preference(
+            AutoInstall,
+            r(x, y + 248, width, 34),
+            "Install verified updates when idle",
+            prefs.install,
+            idle,
+        );
+        self.preference(
+            KeepPrevious,
+            r(x, y + 283, width, 34),
+            "Keep the previous version",
+            prefs.backup,
+            idle,
+        );
+        self.text(r(x + 2, y + 326, 140, 34), "Release channel");
+        for (i, name) in ["Stable", "Nightly"].into_iter().enumerate() {
+            self.button(
+                Channel(i == 1),
+                r(x + 205 + (i as i32) * 107, y + 326, 100, 34),
+                name,
+                "",
+                idle,
+                prefs.nightly == (i == 1),
+            );
+        }
+        self.c.fill(r(x, y + 382, width, 1), 0, p.line);
+        self.button(
+            RollBack,
+            r(x, y + 400, 145, 34),
+            "Roll back",
+            "\u{e7a7}",
+            ready && a.backup,
+            false,
+        );
+        let label = if !idle {
+            "Working…"
+        } else if a.available.is_some() {
+            "Install update"
+        } else {
+            "Check for updates"
+        };
+        self.button(
+            CheckUpdate,
+            r(x + 157, y + 400, width - 157, 34),
+            label,
+            "\u{e895}",
+            ready,
+            true,
+        );
+        self.small(
+            r(x, y + 442, 172, 30),
             concat!("Kitclip ", env!("CARGO_PKG_VERSION")),
         );
         self.c.text(
-            r(b.right() - 182, b.y + 262, 160, 40),
-            "yt-dlp + FFmpeg",
+            r(x + 174, y + 442, width - 174, 30),
+            if !ready && idle {
+                "Waiting for media to finish"
+            } else {
+                "yt-dlp + FFmpeg"
+            },
             13,
             false,
             p.sub,

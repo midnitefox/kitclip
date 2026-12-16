@@ -76,6 +76,13 @@ impl Drop for Job {
     }
 }
 
+pub const EXTRACTOR_ERROR: &str =
+    "The downloader couldn’t read this source. A yt-dlp update may help.";
+pub const SITE_CHANGED: &str = "The site did not return a video. A yt-dlp update may help.";
+pub fn retryable(err: &str) -> bool {
+    matches!(err, EXTRACTOR_ERROR | SITE_CHANGED)
+}
+
 fn friendly_error(stderr: &str) -> String {
     let msg = stderr.to_ascii_lowercase();
     if msg.contains("unsupported url") {
@@ -87,11 +94,17 @@ fn friendly_error(stderr: &str) -> String {
         "private video",
         "cookies",
         "age-restricted",
+        "requires authentication",
+        "protected tweet",
+        "nsfwloggedout",
     ]
     .iter()
     .any(|s| msg.contains(s))
     {
         "This site requires sign-in or verification. Try a public link."
+    } else if msg.contains("429") || msg.contains("too many requests") || msg.contains("rate-limit")
+    {
+        "The site is limiting requests. Wait a while and try again."
     } else if msg.contains("requested format") || msg.contains("no video formats") {
         "That format is unavailable. Try Best available or a different link."
     } else if msg.contains("ffmpeg") && (msg.contains("not found") || msg.contains("not installed"))
@@ -103,16 +116,53 @@ fn friendly_error(stderr: &str) -> String {
         "Couldn’t reach the site. Check the connection and try again."
     } else if msg.contains("403") || msg.contains("forbidden") {
         "The site refused access. Check that the link is public and yt-dlp is up to date."
+    } else if msg.contains("postprocessing")
+        || msg.contains("conversion failed")
+        || msg.contains("ffmpeg exited")
+    {
+        "Conversion failed. Try another format or the full recording."
+    } else if msg.contains("permission denied") || msg.contains("access is denied") {
+        "Access denied. Check the download folder and tool permissions."
     } else if msg.contains("unavailable") || msg.contains("404") || msg.contains("removed") {
         "This media is unavailable. Check the link or try another post."
+    } else if msg.contains("no video could be found")
+        || msg.contains("empty json")
+        || msg.contains("guest token")
+    {
+        SITE_CHANGED
     } else {
-        "Processing failed. Check the link, yt-dlp version and output format."
+        EXTRACTOR_ERROR
     }
     .into()
 }
 
 // Drain both pipes while polling cancellation. Never forward extractor logs,
 // which may include private media URLs, to the UI or a log file.
+#[test]
+fn offers_an_update_only_for_downloader_failures() {
+    for error in [
+        "Unable to extract playback data",
+        "No video could be found",
+        "Empty JSON response",
+    ] {
+        assert!(retryable(&friendly_error(error)), "{error}");
+    }
+    for error in [
+        "Sign in",
+        "HTTP Error 429",
+        "Private video",
+        "Access is denied",
+        "No space left",
+        "Postprocessing failed",
+        "Requested format is unavailable",
+        "Unsupported URL",
+        "Network error",
+        "HTTP Error 404",
+    ] {
+        assert!(!retryable(&friendly_error(error)), "{error}");
+    }
+}
+
 pub fn run(
     cmd: &mut Command,
     stop: &AtomicBool,

@@ -42,11 +42,14 @@ foreach ($file in 'ffmpeg.exe','ffprobe.exe') {
 }
 Copy-Item -LiteralPath (Join-Path $ffroot 'LICENSE') -Destination (Join-Path $licenses 'FFmpeg.txt')
 Copy-Item -LiteralPath (Join-Path $ffroot 'README.txt') -Destination (Join-Path $licenses 'FFmpeg-build.txt')
-Save-KitclipTool (Join-Path $tools 'yt-dlp.exe') 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe' 'ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5'
+# A launched staging copy may have updated itself. Always package the pinned release.
+$downloader = Join-Path $cache 'yt-dlp-2026.12.12.exe'
+Save-KitclipTool $downloader 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe' '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6'
+Copy-Item -LiteralPath $downloader -Destination (Join-Path $tools 'yt-dlp.exe')
 Save-KitclipTool (Join-Path $tools 'qjs.exe') 'https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe' 'ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7'
 Save-KitclipTool (Join-Path $licenses 'QuickJS-NG.txt') 'https://raw.githubusercontent.com/quickjs-ng/quickjs/v0.18.0/LICENSE' ''
-Save-KitclipTool (Join-Path $licenses 'yt-dlp.txt') 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/LICENSE' ''
-Save-KitclipTool (Join-Path $licenses 'yt-dlp-third-party.txt') 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/THIRD_PARTY_LICENSES.txt' ''
+Save-KitclipTool (Join-Path $licenses 'yt-dlp.txt') 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/LICENSE' ''
+Save-KitclipTool (Join-Path $licenses 'yt-dlp-third-party.txt') 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/THIRD_PARTY_LICENSES.txt' ''
 if ($ToolsOnly) { return }
 
 Copy-Item -LiteralPath (Join-Path $project 'dist\Kitclip.exe') -Destination $stage

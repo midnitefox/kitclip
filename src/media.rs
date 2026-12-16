@@ -185,6 +185,7 @@ fn describe(url: String, info: &Value) -> Result<Media, String> {
 }
 
 pub fn inspect(input: &str, stop: &AtomicBool) -> Result<Media, String> {
+    let _guard = crate::updater::MEDIA.read().unwrap();
     let url = web_url(input).ok_or("Paste an HTTP or HTTPS link without embedded credentials.")?;
     let mut cmd = ytdlp()?;
     cmd.args([
@@ -454,6 +455,7 @@ pub fn download(
     stop: &AtomicBool,
     mut progress: impl FnMut(f64) + Send,
 ) -> Result<PathBuf, String> {
+    let _guard = crate::updater::MEDIA.read().unwrap();
     if (opts.clip.is_some()
         || opts.format == Format::Audio
         || opts.advanced.metadata

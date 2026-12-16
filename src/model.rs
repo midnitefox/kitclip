@@ -2,6 +2,7 @@ use crate::{
     AtomicBool, Settings,
     media::{self, Advanced, Container, Format, Media, Options, Range},
     preview,
+    updater::{self, Report, Request},
 };
 use std::{
     path::PathBuf,
@@ -34,6 +35,7 @@ pub enum Field {
 
 pub enum Event {
     Loaded(Result<Media, String>),
+    Update(Request, Result<Report, String>),
     Progress(f64),
     Finished(Result<PathBuf, String>),
     FrameReady,
@@ -67,6 +69,13 @@ impl Notify {
 }
 pub struct App {
     pub settings: Settings,
+    pub updating: Option<Request>,
+    pub update_note: String,
+    pub available: Option<String>,
+    pub backup: bool,
+    pub offer: bool,
+    update_stop: Arc<AtomicBool>,
+    retry_after: u64,
     pub config: PathBuf,
     pub url: String,
     pub media: Option<Media>,
@@ -99,6 +108,13 @@ impl App {
         Self {
             settings,
             config,
+            updating: None,
+            update_note: String::new(),
+            available: None,
+            backup: updater::has_backup(&updater::bin()),
+            offer: false,
+            update_stop: Arc::default(),
+            retry_after: 0,
             url: String::new(),
             media: None,
             status: IDLE.to_owned(),
@@ -133,6 +149,105 @@ impl App {
     pub fn note(&mut self, s: impl Into<String>, error: bool) {
         self.status = s.into();
         self.error = error;
+        self.offer = error && !self.url.is_empty() && crate::process::retryable(&self.status);
+    }
+    pub fn schedule_update(&mut self) {
+        let now = updater::now();
+        if !self.busy
+            && !self.loading
+            && !self.playing
+            && !self.offer
+            && self.updating.is_none()
+            && self.settings.updates.due(now)
+            && now >= self.retry_after
+            && updater::bin().join("yt-dlp.exe").is_file()
+        {
+            self.update(Request::Automatic);
+        }
+    }
+    pub fn update(&mut self, request: Request) {
+        if self.updating.is_some() || self.busy || self.loading {
+            return;
+        }
+        if request == Request::Retry {
+            if !self.offer || self.url.is_empty() {
+                return;
+            }
+            self.stop_preview();
+            self.busy = true;
+            self.progress = 0.;
+            self.note("Checking yt-dlp before retrying…", false);
+        }
+        self.updating = Some(request);
+        self.update_note = match request {
+            Request::Rollback => "Restoring previous version…",
+            Request::Install => "Verifying and installing…",
+            _ => "Checking for updates…",
+        }
+        .into();
+        self.update_stop = Arc::default();
+        let stop = self.update_stop.clone();
+        if request == Request::Retry {
+            self.stop = stop.clone();
+        }
+        let prefs = self.settings.updates.clone();
+        let sink = self.sink.clone();
+        thread::spawn(move || {
+            sink.send(Event::Update(
+                request,
+                updater::run(&updater::bin(), &prefs, request, &stop),
+            ));
+        });
+    }
+    pub fn stop_update(&self) {
+        self.update_stop.store(true, Ordering::Relaxed);
+    }
+    fn finish_update(&mut self, request: Request, result: Result<Report, String>) {
+        if self.updating != Some(request) {
+            return;
+        }
+        self.updating = None;
+        self.backup = updater::has_backup(&updater::bin());
+        let retry = request == Request::Retry;
+        if retry {
+            self.busy = false;
+        }
+        let cancelled = self.update_stop.load(Ordering::Relaxed);
+        match result {
+            Ok(report) => {
+                self.update_note = report.message;
+                self.available = report.available;
+                self.settings.updates.version = report.version;
+                self.settings.updates.last = updater::now();
+                if request == Request::Rollback {
+                    self.settings.updates.install = false;
+                }
+                self.persist();
+                if retry && !cancelled {
+                    if self.media.is_some() {
+                        self.download()
+                    } else {
+                        self.inspect(&self.url.clone())
+                    }
+                }
+            }
+            Err(msg) => {
+                self.update_note = msg.clone();
+                self.retry_after = updater::now()
+                    + if msg == "Downloader in use. Try again when idle." {
+                        60
+                    } else {
+                        3600
+                    };
+                if retry && !cancelled {
+                    self.note(msg, true);
+                    self.offer = true;
+                }
+            }
+        }
+        if retry && cancelled {
+            self.note("Update and retry canceled.", false);
+        }
     }
     pub fn persist(&mut self) {
         if self.settings.save(&self.config).is_err() {
@@ -405,10 +520,11 @@ impl App {
     }
     pub fn pump(&mut self) {
         while let Ok((id, e)) = self.rx.try_recv() {
-            if id != self.sink.id && !matches!(e, Event::FrameReady) {
+            if id != self.sink.id && !matches!(e, Event::FrameReady | Event::Update(..)) {
                 continue;
             }
             match e {
+                Event::Update(req, result) => self.finish_update(req, result),
                 Event::Loaded(result) => {
                     self.loading = false;
                     match result {
@@ -480,6 +596,7 @@ impl App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.stop_update();
         self.cancel();
         self.stop_preview();
     }

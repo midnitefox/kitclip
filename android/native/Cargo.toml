@@ -1,0 +1,20 @@
+[package]
+name = "kitclip-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "kitclip"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+url = "2"
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+lto = "thin"

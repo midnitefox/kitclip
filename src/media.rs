@@ -71,17 +71,7 @@ pub struct Options {
     pub advanced: Advanced,
 }
 
-pub fn web_url(input: &str) -> Option<String> {
-    if input.len() > 16384 || input.chars().any(char::is_control) {
-        return None;
-    }
-    let url = Url::parse(input.trim()).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.host().is_some()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then(|| url.to_string())
-}
+pub use crate::clip::web_url;
 
 fn ytdlp() -> Result<Command, String> {
     let mut cmd = command("yt-dlp")?;

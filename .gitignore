@@ -4,3 +4,10 @@
 *.log
 *.part
 *.ytdl
+/android/native/target/
+__pycache__/
+*.apk
+*.apk.idsig
+*.jks
+*.keystore
+local.properties

@@ -14,78 +14,7 @@ use std::{
 };
 
 pub const IDLE: &str = "YouTube, Facebook, Instagram, TikTok, X and other yt-dlp sites.";
-pub fn pasted(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    let tokens = raw.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'));
-    for bare in [false, true] {
-        for part in tokens.clone() {
-            let lower = part.to_ascii_lowercase();
-            let mut url = if bare {
-                let s = part.trim_start_matches(['(', '[', '{']);
-                let Some((host, _)) = s.split_once('/') else {
-                    continue;
-                };
-                if !host.contains('.') || host.contains([':', '@']) || s.contains("://") {
-                    continue;
-                }
-                s
-            } else {
-                let Some(i) = lower.find("https://").or_else(|| lower.find("http://")) else {
-                    continue;
-                };
-                &part[i..]
-            };
-            if part != raw || url != raw {
-                url = url.trim_end_matches([',', '!', ';', ']', '}', '.', '。', '，', '”', '’']);
-                while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
-                    url = &url[..url.len() - 1];
-                }
-            }
-            let valid = if bare {
-                media::web_url(&format!("https://{url}"))
-            } else {
-                media::web_url(url)
-            };
-            if valid.is_some() {
-                return valid;
-            }
-        }
-    }
-    None
-}
-
-pub fn time(seconds: f64) -> String {
-    let n = (seconds * 100.).round() as u64;
-    let short = format!("{:02}:{:02}.{:02}", n / 6000 % 60, n / 100 % 60, n % 100);
-    if n >= 360000 {
-        format!("{:02}:{short}", n / 360000)
-    } else {
-        short
-    }
-}
-pub fn parse_time(s: &str) -> Option<f64> {
-    let mut total = 0.;
-    let s = s.trim().replace(',', ".");
-    let parts: Vec<_> = s.split(':').collect();
-    if parts.len() > 3 {
-        return None;
-    }
-    for (i, t) in parts.iter().enumerate() {
-        if t.is_empty()
-            || !t
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '.' && i + 1 == parts.len())
-        {
-            return None;
-        }
-        let n: f64 = t.parse().ok()?;
-        if !n.is_finite() || i > 0 && n >= 60. {
-            return None;
-        }
-        total = total * 60. + n;
-    }
-    Some(total)
-}
+pub use crate::clip::{parse_time, pasted, time};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -221,15 +150,10 @@ impl App {
         if max < 0.01 || self.busy {
             return;
         }
-        let value = (t * 100.).round() / 100.;
         if first {
-            self.from = value.max(0.).min(self.to - 0.01)
+            self.from = crate::clip::marker(true, t, self.to, max);
         } else {
-            self.to = if value >= max - 0.005 {
-                max
-            } else {
-                value.max(self.from + 0.01).min(max)
-            }
+            self.to = crate::clip::marker(false, t, self.from, max);
         }
         if self.playing {
             self.stop_preview();

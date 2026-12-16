@@ -1,0 +1,112 @@
+"""Run on the isolated Kitclip test emulator. No physical device is selected."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from threading import Thread
+
+from fetch import BUILD
+
+APP = 'io.github.midnitefox.kitclip'
+BIN = Path(os.environ.get('KITCLIP_TOOLS', Path(os.environ['LOCALAPPDATA'])/'Programs/Kitclip/bin'))
+VIDEO = BUILD / 'fixture.mp4'
+PORT = 'tcp:8769'
+ADB = ['adb', '-s', 'emulator-5582']
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != '/fixture.mp4':
+            self.send_error(404)
+            return
+        size = VIDEO.stat().st_size
+        header = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+        begin, end = (int(header[1]), min(size-1, int(header[2] or size-1))) if header else (0, size-1)
+        if begin > end:
+            self.send_error(416)
+            return
+        self.send_response(206 if header else 200)
+        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(end-begin+1))
+        if header:
+            self.send_header('Content-Range', f'bytes {begin}-{end}/{size}')
+        self.end_headers()
+        with VIDEO.open('rb') as src:
+            src.seek(begin)
+            remaining = end-begin+1
+            while remaining:
+                block = src.read(min(remaining, 65536))
+                if not block:
+                    return
+                try:
+                    self.wfile.write(block)
+                except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+                    return
+                remaining -= len(block)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Content-Length', str(VIDEO.stat().st_size))
+        self.end_headers()
+
+
+def pull(name):
+    path = BUILD / name
+    with path.open('wb') as out:
+        subprocess.run(ADB+['exec-out','run-as',APP,'cat','files/'+name],stdout=out,check=True)
+    return path
+
+
+def check(scenario):
+    if subprocess.check_output(ADB+['emu','avd','name']).splitlines()[0] != b'kitclip36':
+        raise RuntimeError('Select the isolated kitclip36 emulator on port 5582.')
+    if not VIDEO.exists():
+        subprocess.run([BIN/'ffmpeg.exe','-v','error','-filter_threads','1',
+                        '-f','lavfi','-i','testsrc2=size=320x180:rate=25','-f','lavfi','-i',
+                        'sine=frequency=523:sample_rate=44100','-t','21','-threads','1',
+                        '-c:v','libx264','-preset','veryfast','-c:a','aac','-movflags','+faststart',VIDEO],check=True)
+    apk=BUILD/'Kitclip-x86_64-test.apk'
+    if not apk.exists():
+        raise RuntimeError('Build the x86_64 --test APK first.')
+    subprocess.run(ADB+['install','--no-incremental','-r',apk],check=True,timeout=90)
+    with ThreadingHTTPServer(('127.0.0.1',8769),Fixture) as server:
+        Thread(target=server.serve_forever,daemon=True).start()
+        subprocess.run(ADB+['reverse',PORT,PORT],check=True)
+        try:
+            result=subprocess.check_output(ADB+['shell','am','instrument','-w','-e','scenario',scenario,
+                                                APP+'/.Smoke'],timeout=210).decode(errors='replace')
+            print(result[:800])
+            if 'INSTRUMENTATION_CODE: -1' not in result:
+                raise RuntimeError('Android self-test failed')
+        finally:
+            subprocess.run(ADB+['reverse','--remove',PORT],check=True)
+            server.shutdown()
+    if scenario!='youtube':
+        for name in ('Dark','Light','Mocha'):
+            pull(name+'.png')
+    if scenario=='full':
+        for name,seconds in [('full.mp4',21),('clip.mp4',15),('audio.mp3',15)]:
+            data=json.loads(subprocess.check_output([BIN/'ffprobe.exe','-v','error','-show_entries',
+                             'stream=codec_name,codec_type,start_time,duration:format=duration','-of','json',pull(name)]))
+            length=float(data['format']['duration'])
+            streams=data['streams']
+            types=sorted(s['codec_type'] for s in streams)
+            print(name,length,types)
+            if abs(length-seconds)>.15 or types!=(['audio'] if name.endswith('mp3') else ['audio','video']):
+                raise RuntimeError('Unexpected duration or tracks')
+            if len(streams)==2 and abs(float(streams[0]['start_time'])-float(streams[1]['start_time']))>.10:
+                raise RuntimeError('Audio and video timestamps diverged')
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube'],default='full')
+    check(parser.parse_args().scenario)

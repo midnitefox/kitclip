@@ -65,7 +65,7 @@ fn readme_screenshots() {
     app.settings.folder = PathBuf::from("Downloads");
     let pixels = fs::read("target/sample.bgra").unwrap();
     assert_eq!(pixels.len(), 640 * 360 * 4);
-    app.url = "https://example.org/films/summer-evening.mp4".into();
+    app.url = "https://example.org/summer.mp4".into();
     app.media = Some(crate::media::Media {
         url: app.url.clone(),
         title: "A summer evening in the mountains".into(),

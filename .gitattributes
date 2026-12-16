@@ -1,2 +1,3 @@
 /tests/signatures/* -text
 /src/updater/yt-dlp-rsa.pub -text
+/android/licenses/*.txt -text -whitespace

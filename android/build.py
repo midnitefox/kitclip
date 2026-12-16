@@ -1,4 +1,4 @@
-"""Build a single-architecture development APK directly with the Android SDK."""
+"""Build one Android architecture with the Android SDK. Release signing is explicit."""
 import argparse
 import json
 import os
@@ -32,6 +32,9 @@ def assets(folder, abi, native_lib):
         out.write(native_lib, f'lib/{abi}/libkitclip.so')
         out.write(CACHE / YTDLP, 'assets/yt-dlp')
         out.writestr('assets/engine-version', YTDLP_VERSION)
+        out.write(PROJECT / 'NOTICES.md', 'assets/NOTICES.md')
+        for license_file in sorted((PROJECT / 'licenses').glob('*.txt')):
+            out.write(license_file, 'assets/licenses/' + license_file.name)
         for archive, name in [('library', 'python'), ('ffmpeg', 'ffmpeg')]:
             with ZipFile(CACHE / (archive + '.aar')) as aar:
                 for member in aar.namelist():
@@ -93,7 +96,16 @@ def compile_app(tmp, testing):
         '--min-api', '29', '--thread-count', '1', '--lib', API, '--output', tmp, tmp / 'classes.jar')
 
 
-def sign(tmp, dest):
+def sign(tmp, dest, release_alias):
+    if release_alias:
+        # Keep the release key in the Windows user's personal certificate store.
+        # No keystore or password is copied into the build directory.
+        signer = JAVA_CMD + ['-jar', TOOLS / 'lib/apksigner.jar']
+        run(*signer, 'sign', '--ks', 'NONE', '--ks-type', 'Windows-MY',
+            '--ks-key-alias', release_alias, '--ks-pass', 'pass:', '--v4-signing-enabled', 'false',
+            '--out', dest, tmp / 'aligned.apk')
+        run(*signer, 'verify', dest)
+        return
     # Dedicated local debug identity. Never use this keystore to publish releases.
     debug = BUILD / 'local-debug.jks'
     if not debug.exists():
@@ -106,10 +118,14 @@ def sign(tmp, dest):
     run(*signer, 'verify', dest)
 
 
-def build(abi, testing):
+def build(abi, testing, release_alias=None):
     fetch()
     native_lib = native(abi)
     name = 'Kitclip-' + abi + ('-test' if testing else '-dev') + '.apk'
+    if release_alias:
+        manifest = ET.parse(PROJECT / 'AndroidManifest.xml').getroot()
+        code = int(manifest.attrib['{http://schemas.android.com/apk/res/android}versionCode'])
+        name = f'Kitclip-Android-{abi}-{code}.apk'
     dest = BUILD / name
     with tempfile.TemporaryDirectory(dir=BUILD) as work:
         tmp = Path(work)
@@ -117,13 +133,17 @@ def build(abi, testing):
         compile_app(tmp, testing)
         assets(tmp, abi, native_lib)
         run(TOOLS / 'zipalign.exe', '-P', '16', '4', tmp / 'unsigned.apk', tmp / 'aligned.apk')
-        sign(tmp, dest)
+        sign(tmp, dest, release_alias)
     print(dest, dest.stat().st_size, 'bytes')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--abi', choices=TARGETS, default='arm64-v8a')
-    parser.add_argument('--test', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--test', action='store_true')
+    mode.add_argument('--release-alias', help='Sign a public APK using this Windows-MY certificate alias')
     args = parser.parse_args()
-    build(args.abi, args.test)
+    if args.release_alias is not None and not args.release_alias.strip():
+        parser.error('Release signing requires a certificate alias')
+    build(args.abi, args.test, args.release_alias)

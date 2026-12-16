@@ -108,5 +108,5 @@ def check(scenario):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube'],default='full')
+    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube','readme'],default='full')
     check(parser.parse_args().scenario)

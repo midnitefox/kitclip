@@ -1,14 +1,16 @@
 # Assemble a portable Windows x64 build from pinned upstream releases.
 # Run after Build.ps1. Downloaded binaries are cached outside of source control.
 [CmdletBinding()]
-param([switch]$ToolsOnly)
+param([switch]$ToolsOnly, [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $project 'target\native-cache'
 $stage = Join-Path $project 'dist\Kitclip Portable'
 $tools = Join-Path $stage 'bin'
 $licenses = Join-Path $stage 'licenses'
-$archive = Join-Path $project 'dist\Kitclip-Windows-x64.7z'
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $project 'dist' }
+if (-not $ToolsOnly) { New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null }
+$archive = [IO.Path]::GetFullPath((Join-Path $OutputDirectory 'Kitclip-Windows-x64.7z'))
 $seven = (Get-Command 7z.exe -ErrorAction Stop).Source
 New-Item -ItemType Directory -Path $cache,$tools,$licenses -Force | Out-Null
 

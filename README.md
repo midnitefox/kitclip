@@ -1,14 +1,29 @@
 # Kitclip
 
+Save a video, trim a clip, or download audio from a link. Both apps include yt-dlp and FFmpeg.
+
+**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.1/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.1/Kitclip-Android-arm64-v8a-3.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.1)
+
 | Light | Dark |
 |:---:|:---:|
-| ![Kitclip in Light with a 90-second clip selected](docs/screenshots/light.png) | ![Kitclip in Dark with the same clip selected](docs/screenshots/dark.png) |
+| [![Kitclip on Windows in Light with a 90-second clip selected](docs/screenshots/light.png)](docs/screenshots/light.png) | [![Kitclip on Windows in Dark with the same clip selected](docs/screenshots/dark.png)](docs/screenshots/dark.png) |
+| [<img src="docs/screenshots/android-light.png" width="226" alt="Android in Light with the clip selected from 00:35 to 02:05">](docs/screenshots/android-light.png) | [<img src="docs/screenshots/android-dark.png" width="226" alt="Android in Dark with the same timeline selection">](docs/screenshots/android-dark.png) |
 
-Kitclip is a portable Windows app for saving a video, a clip or an audio file from a link. The screenshots show an illustrative sample rendered in Kitclip.
+<details>
+<summary>See Catppuccin Mocha on Windows and Android</summary>
 
-## Open Kitclip
+<a href="docs/screenshots/mocha.png"><img src="docs/screenshots/mocha.png" width="73%" alt="Kitclip for Windows in Catppuccin Mocha"></a>
+<a href="docs/screenshots/android-mocha.png"><img src="docs/screenshots/android-mocha.png" width="25%" alt="Kitclip for Android in Catppuccin Mocha"></a>
 
-[Download Kitclip v1.0 for Windows x64](https://github.com/midnitefox/kitclip/releases/download/v1.0/Kitclip-Windows-x64.7z), extract the archive to a writable folder and open **Kitclip.exe**. Keep the whole folder together. The portable package includes the media tools and runs without an installer, WebView or separate runtime downloads.
+</details>
+
+## Get started
+
+**Windows** · Extract the entire archive to a writable folder and open **Kitclip.exe**. Keep the folder together. To upgrade, extract to a new folder and copy your previous `data` folder across to keep your settings.
+
+**Android preview** · Install the APK on a 64-bit ARM phone running Android 10 or later. Share a link to Kitclip or tap the clipboard icon. Choose MP4 or MP3, adjust the range and keep Kitclip open until the file appears in **Downloads/Kitclip**. The preview was tested on an emulator. Devices using 16 KB memory pages may have compatibility issues. [Android details](android/README.md)
+
+## Windows controls
 
 1. Click **Paste link** or press **Ctrl+V**. Kitclip finds the first web link in shared text and asks yt-dlp to identify the site. Press **Ctrl+L** to edit the link.
 2. Choose Video or Audio, select a quality and check **Save to**.
@@ -19,15 +34,17 @@ Use **Tab** to move between controls. With a marker focused, arrow keys adjust i
 
 The gear or **F1** opens Settings. **Dark** is the default. Light, Dark and Catppuccin Mocha each have their own fox colors. The portable app saves your theme and destination in `data/settings.json` beside the executable.
 
-## Theme switch and downloader updates (development build)
+## Theme switch and downloader updates
 
 Click or drag the switch beside the gear to move between Light and your chosen dark theme. Choose Dark or Mocha in Settings. The button carries the active icon.
 
-By default, Kitclip checks GitHub for stable yt-dlp releases once a day while the app is open. Update requests contain no media links. Kitclip verifies the publisher's signed checksums, checks the downloaded file and installs it when the downloader is idle. Only the copy in Kitclip's `bin` folder changes. In Settings you can turn off automatic checks or installation, opt into Nightly, check manually or roll back to the previous version. Rolling back pauses automatic installation.
+On Windows, Kitclip checks GitHub by default for stable yt-dlp releases once a day while the app is open. Update requests contain no media links. Kitclip verifies the publisher's signed checksums, checks the downloaded file and installs it when the downloader is idle. Only the copy in Kitclip's `bin` folder changes. In Settings you can turn off automatic checks or installation, opt into Nightly, check manually or roll back to the previous version. Rolling back pauses automatic installation.
 
 If the site stops returning usable media information, **Update and Retry** checks for a verified update and repeats the failed operation once, including when the downloader is already current. A failed update leaves your selection available. For a download failure, **Retry download** skips the update check.
 
-## Advanced options
+On Android, yt-dlp ships inside the signed app. **Update and Retry** checks for a newer Kitclip package. If you install an update, reopen the app within 30 minutes to resume. If the app is current, it retries immediately.
+
+## Windows advanced options
 
 Open **Advanced options** below Quality. Scroll inside the panel and press **Esc** or click the back arrow to return. Changes apply immediately for this session. The panel's **Reset** button leaves the clip range intact.
 
@@ -43,7 +60,9 @@ Each download handles one item. A playlist alone selects its first entry. Live a
 
 ## Development
 
-The Rust app draws its own controls and window frame using Win32 and GDI+. It uses Windows fonts and native editing and folder selection. Rendering and input handling share the same layout.
+The [Android build](android/README.md) shares its link and clip logic with Windows through Rust. See the [Android component notices](android/NOTICES.md) for source links and licenses.
+
+The Windows app draws its own controls and window frame using Win32 and GDI+. It uses Windows fonts and native editing and folder selection. Rendering and input handling share the same layout.
 
 On Windows x64 with Rust, MSVC build tools and the Windows SDK, run `./Build.ps1` in PowerShell to create `dist/Kitclip.exe`. This standalone build looks for tools in a sibling `bin` folder, then beside the executable, then on PATH. It saves preferences under `%LOCALAPPDATA%\Kitclip` and can import previous Clipline settings.
 

@@ -144,6 +144,29 @@ public final class Smoke extends Instrumentation {
         ThemeSwitch current=view.findViewWithTag("themeSwitch");
         require(current.isChecked()==right,"Switch failed");
     }
+    // Use the same illustrative media as the Windows README screenshots.
+    // This code is compiled only into the instrumented emulator build.
+    private void sample(Main app,View view) {
+        try {
+            java.lang.reflect.Field data=Main.class.getDeclaredField("info");
+            data.setAccessible(true);
+            data.set(app,new Engine.Info(new org.json.JSONObject()
+                .put("title","A summer evening in the mountains").put("duration",210.89),
+                new org.json.JSONArray("[1080,720,360]")));
+            java.lang.reflect.Field editing=Main.class.getDeclaredField("updating");
+            editing.setAccessible(true);
+            editing.setBoolean(app,true);
+            try{
+                java.lang.reflect.Field link=Main.class.getDeclaredField("link");
+                link.setAccessible(true);
+                ((TextView)link.get(app)).setText("https://example.org/summer.mp4");
+            }finally{editing.setBoolean(app,false);}
+            Timeline t=view.findViewWithTag("timeline");
+            t.reset(210.89);t.move(false,125);t.move(true,35);
+            java.lang.reflect.Method refresh=Main.class.getDeclaredMethod("refresh");
+            refresh.setAccessible(true);refresh.invoke(app);
+        }catch(Exception e){throw new AssertionError(e);}
+    }
     private void screen(String url) throws Exception {
         Intent intent=new Intent(getTargetContext(),Main.class).setAction(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT,"A sample ("+url+").")
@@ -170,6 +193,8 @@ public final class Smoke extends Instrumentation {
                 }
             }
         });
+        boolean sample="readme".equals(scenario);
+        if(sample)runOnMainSync(()->sample((Main)activity,view));
         chooseNight((Main)activity,view,"Dark");
         for(String name:new String[]{"Dark","Light","Mocha"}){
             if(name.equals("Light"))switchTheme(view,true,false);
@@ -177,7 +202,7 @@ public final class Smoke extends Instrumentation {
             waitForIdleSync();
             touchTargets(view);
             boolean[] range={false};
-            runOnMainSync(()->range[0]=find(view,"00:15.00 selected")!=null && find(view,"Download clip")!=null);
+            runOnMainSync(()->range[0]=find(view,sample?"01:30.00 selected":"00:15.00 selected")!=null && find(view,"Download clip")!=null);
             require(range[0],"dragged range lost in "+name);
             waitForIdleSync();
             Thread.sleep(300);
@@ -194,6 +219,7 @@ public final class Smoke extends Instrumentation {
             }
             bmp.recycle();
         }
+        if(sample){runOnMainSync(activity::finish);return;}
         switchTheme(view,true,true);
         switchTheme(view,false,true);
         switchTheme(view,true,false);
@@ -299,7 +325,7 @@ public final class Smoke extends Instrumentation {
                             diagnostic+=" "+term;
                 }
             });
-            if("ui".equals(scenario)){
+            if("ui".equals(scenario) || "readme".equals(scenario)){
                 screen(url);
                 report.putString("ui","shared URL, touch targets, drag, themes, options and reset");
                 finish(Activity.RESULT_OK,report);

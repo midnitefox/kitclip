@@ -16,8 +16,11 @@ streams and can start at an earlier keyframe. Existing files are kept.
 
 For MiniMax H3 character swaps, open a video or paste a link, then
 choose H3. Rotate the picture clockwise in steps of 90 degrees.
-Choose 0 degrees to return to the original orientation. Check the
-preview, duration and frame count, then choose Save H3 clip. The MP4
+Choose 0 degrees to return to the original orientation. Pick 5s, 6s,
+7s or 8s under Length to lock the range. Drag anywhere on the bar to
+move the whole clip. Click the selected length again to unlock it.
+The buttons show rounded seconds. The frame count stays exact.
+Check the preview and frame count, then choose Save H3 clip. The MP4
 ends in _H3 and keeps the whole picture within 720p. Turn off H3 to
 restore your prior range and options. Kitclip only prepares the clip.
 It runs no AI model.

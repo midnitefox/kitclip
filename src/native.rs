@@ -349,6 +349,8 @@ impl State {
             Link if text.trim().is_empty() && self.app.local.is_none() => self.app.clear(),
             Link if text != self.app.url => self.app.inspect(&text),
             Name => self.app.advanced.name = text.trim().to_owned(),
+            Start if text == time(self.app.from) => {}
+            End if text == time(self.app.to) => {}
             Start | End => match parse_time(&text) {
                 Some(t) => self.range(k == Start, t),
                 None => self.app.note("Enter seconds, mm:ss or hh:mm:ss.", true),
@@ -369,6 +371,9 @@ impl State {
     }
     fn range(&mut self, first: bool, t: f64) {
         self.app.set_range(first, t);
+        self.seek_marker(first);
+    }
+    fn seek_marker(&mut self, first: bool) {
         if self.app.local.is_some() && self.app.media.is_some() && !self.app.busy {
             // Debounce drag input, so a seek doesn't spawn one decoder per pixel.
             let at = if first {
@@ -505,6 +510,13 @@ impl State {
                 }
             }
             Rotate(angle) => a.set_h3_rotation(angle),
+            Length(preset) if !a.busy && a.h3() && preset.fits(a.duration()) => {
+                let lock = a.locked_length() != Some(preset);
+                a.set_length(lock.then_some(preset));
+                if lock {
+                    self.seek_marker(true);
+                }
+            }
             H3 if !a.busy => {
                 self.still = None;
                 self.ui.menu = None;
@@ -525,6 +537,7 @@ impl State {
                 PostMessageW(self.hwnd, PICK, 0, 0);
             },
             Reset if !a.busy && a.h3() => {
+                a.set_length(None);
                 let length = crate::media::h3::MAX as f64 / crate::media::h3::FPS;
                 a.set_range(false, length.min(a.duration()));
                 self.range(true, 0.);
@@ -567,6 +580,11 @@ impl State {
                     self.ui.switch_drag = Some((0.5 + (x - b.cx()) as f32 / 34.).clamp(0., 1.));
                 }
             }
+            MoveRange if self.app.locked_length().is_some() => {
+                let track = self.ui.track;
+                let at = (x - track.x) as f64 * self.app.duration() / track.w as f64;
+                self.range(true, at - self.ui.grab_offset);
+            }
             Handle(first) => {
                 let b = self.ui.track;
                 self.range(first, (x - b.x) as f64 * self.app.duration() / b.w as f64);
@@ -587,7 +605,21 @@ impl State {
         if matches!(msg, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) {
             self.end_edit(!matches!(hit, Clear | Paste | OpenFile | Close));
             self.ui.keyboard = false;
-            if hit == Track || matches!(hit, Handle(_)) {
+            if matches!(hit, Track | MoveRange | Handle(_)) && self.app.locked_length().is_some() {
+                let t = self.ui.track;
+                let a = &self.app;
+                let at = (x - t.x) as f64 * a.duration() / t.w as f64;
+                let margin = 7. * a.duration() / t.w as f64;
+                // Preserve the grab point inside the selection. A press on the
+                // rest of the track centers the window there, then drags it.
+                self.ui.grab_offset =
+                    if hit == MoveRange || (a.from - margin..=a.to + margin).contains(&at) {
+                        at - a.from
+                    } else {
+                        (a.to - a.from) / 2.
+                    };
+                hit = MoveRange;
+            } else if hit == Track || matches!(hit, Handle(_)) {
                 let t = self.ui.track;
                 let a = &self.app;
                 let value = (x - t.x) as f64 / t.w as f64 * a.duration();
@@ -607,6 +639,9 @@ impl State {
             }
             self.drag(x, y);
         } else if matches!(msg, WM_LBUTTONUP | WM_NCLBUTTONUP) {
+            if self.ui.down == MoveRange {
+                self.drag(x, y);
+            }
             let pressed = std::mem::take(&mut self.ui.down);
             let dragged = self.ui.switch_drag;
             self.ui.switch_press = None;
@@ -708,11 +743,19 @@ impl State {
                     self.scroll(if key == VK_PRIOR { -174 } else { 174 })
                 }
                 VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END
-                    if matches!(focus, Handle(_)) && !self.ui.modal =>
+                    if matches!(focus, Handle(_) | MoveRange)
+                        && !self.ui.modal
+                        && self.ui.bounds(focus).is_some() =>
                 {
-                    let first = focus == Handle(true);
+                    let first = matches!(focus, Handle(true) | MoveRange);
                     let current = if first { self.app.from } else { self.app.to };
-                    let step = if self.app.h3() {
+                    let step = if focus == MoveRange {
+                        if shift {
+                            1.
+                        } else {
+                            1. / crate::media::h3::FPS
+                        }
+                    } else if self.app.h3() {
                         if shift {
                             crate::media::h3::STEP * 5.
                         } else {
@@ -933,6 +976,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     let dpi = GetDpiForWindow(hwnd) as i32;
                     let id = s.ui.hit(point.x * 96 / dpi, point.y * 96 / dpi);
                     let cursor = match id {
+                        MoveRange | Track if s.app.locked_length().is_some() => IDC_HAND,
                         Handle(_) | Track => IDC_SIZEWE,
                         Edit(_) => IDC_IBEAM,
                         Blank | Overlay => IDC_ARROW,

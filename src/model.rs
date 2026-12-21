@@ -69,6 +69,7 @@ impl Notify {
 }
 struct H3Session {
     rotation: media::h3::Rotation,
+    length: Option<media::h3::Length>,
     range: Range,
     audio: bool,
     name: String,
@@ -288,6 +289,28 @@ impl App {
         }
     }
 
+    pub fn locked_length(&self) -> Option<media::h3::Length> {
+        self.h3_session.as_ref().and_then(|s| s.length)
+    }
+
+    pub fn set_length(&mut self, length: Option<media::h3::Length>) {
+        if self.busy || length.is_some_and(|p| !p.fits(self.duration())) {
+            return;
+        }
+        let Some(session) = &mut self.h3_session else {
+            return;
+        };
+        session.length = length;
+        if length.is_some() {
+            self.set_range(true, self.from);
+        } else {
+            self.note(
+                "Length unlocked. Drag either marker to adjust the clip.",
+                false,
+            );
+        }
+    }
+
     pub fn toggle_h3(&mut self) {
         if self.busy || self.loading {
             return;
@@ -322,6 +345,7 @@ impl App {
             };
             self.h3_session = Some(H3Session {
                 rotation: media::h3::Rotation::default(),
+                length: None,
                 range: Range {
                     start: self.from,
                     end: self.to,
@@ -349,7 +373,12 @@ impl App {
         if max < 0.01 || self.busy {
             return;
         }
-        if self.h3() {
+        if let Some(length) = self.locked_length() {
+            let start = if first { t } else { t - length.seconds() };
+            let fixed = length.positioned(max, start);
+            self.from = fixed.start;
+            self.to = fixed.end;
+        } else if self.h3() {
             let other = if first { self.to } else { self.from };
             let Some(r) = media::h3::snap(max, first, t, other) else {
                 return;
@@ -367,7 +396,9 @@ impl App {
         self.position = self.from;
         self.frame.take_if(|f| f.at.is_some());
         self.note(
-            if self.clipped() {
+            if self.locked_length().is_some() {
+                "Drag anywhere on the timeline. Click the selected length to unlock."
+            } else if self.clipped() {
                 "Range updated."
             } else {
                 "Full length selected."

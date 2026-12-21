@@ -35,6 +35,8 @@ pub enum Hit {
     OpenFile,
     H3,
     Rotate(Rotation),
+    Length(crate::media::h3::Length),
+    MoveRange,
     Play,
     Video,
     Audio,
@@ -143,6 +145,7 @@ pub struct Ui {
     pub max_scroll: i32,
     pub scroll_area: Rect,
     pub track: Rect,
+    pub grab_offset: f64,
     pub editor: Rect,
     pub zoom: bool,
     pub switch_motion: Option<(Instant, f32)>,
@@ -641,7 +644,8 @@ impl Scene<'_> {
     fn h3_profile(&mut self, b: Rect) {
         let a = self.a;
         let p = self.p;
-        let row = ((b.h - 103) / 4).clamp(24, 42);
+        let compact = b.h < 244;
+        let row = ((b.h - if compact { 151 } else { 178 }) / 3).clamp(22, 42);
         let y = b.y + 34;
         let audio = if a.media.as_ref().is_some_and(|m| m.silent) {
             "No audio"
@@ -672,6 +676,10 @@ impl Scene<'_> {
         self.small(r(b.x, top, 74, 30), "Rotate ↻");
         let left = b.x + 76;
         let stride = (b.w - 76 + 5) / 4;
+        let slot = |i: usize, top: i32| {
+            let x = left + i as i32 * stride;
+            r(x, top, if i == 3 { b.right() - x } else { stride - 5 }, 30)
+        };
         for (i, (angle, label)) in [
             (Rotation::Deg0, "0°"),
             (Rotation::Deg90, "90°"),
@@ -681,23 +689,44 @@ impl Scene<'_> {
         .into_iter()
         .enumerate()
         {
-            let x = left + i as i32 * stride;
             self.button(
                 Rotate(angle),
-                r(x, top, if i == 3 { b.right() - x } else { stride - 5 }, 30),
+                slot(i, top),
                 label,
                 "",
                 !a.busy,
                 a.h3_rotation() == Some(angle),
             );
         }
-        let name_y = (top + 36).max(y + 4 * row + 7);
-        self.label(r(b.x, name_y, b.w, 20), "File name");
+        let duration_y = top + 36;
+        self.small(r(b.x, duration_y, 74, 30), "Length");
+        for (i, length) in crate::media::h3::Length::ALL.into_iter().enumerate() {
+            self.button(
+                Length(length),
+                slot(i, duration_y),
+                length.label(),
+                "",
+                !a.busy && length.fits(a.duration()),
+                a.locked_length() == Some(length),
+            );
+        }
+        let name_y = duration_y + 37;
+        let name = if compact {
+            self.small(r(b.x, name_y, 74, 32), "File name");
+            r(left, name_y, b.right() - left, 32)
+        } else {
+            self.label(r(b.x, name_y, b.w, 20), "File name");
+            r(b.x, name_y + 24, b.w, 32)
+        };
         self.field(
             Name,
-            r(b.x, name_y + 24, b.w, 32),
+            name,
             &a.advanced.name,
-            "Media title + range + _H3.mp4",
+            if compact {
+                "Auto · _H3.mp4"
+            } else {
+                "Media title + range + _H3.mp4"
+            },
             !a.busy,
         );
     }
@@ -993,6 +1022,7 @@ impl Scene<'_> {
         let a = self.a;
         let d = a.duration();
         let active = d > 0. && !a.busy;
+        let locked = a.locked_length();
         self.c.panel(b, 15, p.line, p.card);
         self.c
             .icon(r(b.x + 15, b.y + 11, 22, 27), "\u{e8c6}", 16, p.fg);
@@ -1003,10 +1033,15 @@ impl Scene<'_> {
             r(b.right() - 88, b.y + 10, 72, 28),
             "Reset",
             "\u{e7a7}",
-            active && a.clipped(),
+            active && (a.clipped() || locked.is_some()),
             false,
         );
-        let track = r(b.x + 27, b.cy() - 6, b.w - 54, 5);
+        let track = r(
+            b.x + 27,
+            b.cy() - if locked.is_some() { 2 } else { 6 },
+            b.w - 54,
+            5,
+        );
         self.u.track = track;
         if active {
             self.control(Track, track.inset(-9, -16))
@@ -1029,32 +1064,76 @@ impl Scene<'_> {
         if d > 0. {
             self.c.fill(r(start, track.y, end - start, 5), 2, p.accent);
         }
+        if let Some(length) = locked {
+            let center = ((start + end) / 2).clamp(b.x + 44, b.right() - 44);
+            let tag = r(center - 26, track.y - 32, 52, 22);
+            if active {
+                self.control(MoveRange, tag);
+            }
+            self.c.panel(
+                tag,
+                7,
+                if self.hot(MoveRange) { p.accent } else { p.rim },
+                p.input,
+            );
+            self.c
+                .icon(r(tag.x + 6, tag.y, 16, tag.h), "\u{e72e}", 12, p.sub);
+            self.c.text(
+                r(tag.x + 22, tag.y, 24, tag.h),
+                length.label(),
+                13,
+                true,
+                p.fg,
+                CENTER,
+            );
+        }
         if a.playing && d > 0. {
             self.c
                 .fill(r(pos(a.position), track.y - 8, 2, 26), 1, p.sub)
         }
         for (first, x) in [(true, start), (false, end)] {
             let id = Handle(first);
-            let size = if active && self.hot(id) { 21 } else { 17 };
+            let size = if locked.is_some() {
+                13
+            } else if active && self.hot(id) {
+                21
+            } else {
+                17
+            };
             let center = track.cy();
             let knob = r(x - size / 2, center - size / 2, size, size);
-            if active {
+            if active && locked.is_none() {
                 self.control(id, knob.inset(-5, -6));
             }
             self.c.fill(knob, 12, if active { p.accent } else { p.rim });
             self.c.fill(knob.inset(2, 2), 10, p.card);
         }
         let y = b.bottom() - 48;
+        let stamp = |seconds: f64| {
+            if locked.is_some() {
+                time(seconds.round()).trim_end_matches(".00").to_owned()
+            } else {
+                time(seconds)
+            }
+        };
         self.label(r(b.x + 18, y, 39, 32), "Start");
-        self.field(Start, r(b.x + 62, y, 110, 32), &time(a.from), "", active);
+        self.field(Start, r(b.x + 62, y, 110, 32), &stamp(a.from), "", active);
         self.label(r(b.right() - 167, y, 39, 32), "End");
-        self.field(End, r(b.right() - 128, y, 110, 32), &time(a.to), "", active);
+        self.field(
+            End,
+            r(b.right() - 128, y, 110, 32),
+            &stamp(a.to),
+            "",
+            active,
+        );
         self.c.text(
             r(b.cx() - 110, y, 220, 32),
-            &if a.h3() {
+            &if locked.is_some() {
+                format!("{} frames", crate::media::h3::frames(a.to - a.from))
+            } else if a.h3() {
                 format!(
-                    "{}  ·  {} frames",
-                    time(a.to - a.from),
+                    "{:.0}s  ·  {} frames",
+                    a.to - a.from,
                     crate::media::h3::frames(a.to - a.from)
                 )
             } else if a.clipped() {

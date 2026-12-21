@@ -196,8 +196,19 @@ fn offline_h3_controls() {
             assert_eq!(h3::frames(s.app.to - s.app.from), 124);
         }
         s.activate(Rotate(Deg90));
+        s.activate(Length(h3::Length::Five));
         view::render(&mut c, &mut s.ui, &s.app);
+        let rotation = s.ui.bounds(Rotate(Deg0)).unwrap();
+        let duration = s.ui.bounds(Length(h3::Length::Five)).unwrap();
+        assert_eq!((rotation.x, rotation.w), (duration.x, duration.w));
+        assert!(duration.y > rotation.bottom());
+        assert!(duration.bottom() < s.ui.bounds(Edit(Name)).unwrap().y);
+        assert!(s.ui.bounds(Edit(Name)).unwrap().bottom() < s.ui.bounds(Choose).unwrap().y);
+        assert!(s.ui.bounds(MoveRange).unwrap().bottom() < s.ui.track.y);
         c.save(&format!("target/native-h3-{name}.png"));
+        s.activate(Length(h3::Length::Five));
+        assert!(s.app.locked_length().is_none());
+        view::render(&mut c, &mut s.ui, &s.app);
     }
     s.ui.focus = Handle(false);
     s.key_with_modifiers(VK_RIGHT, false, false);
@@ -327,6 +338,88 @@ fn offline_h3_rotation_pixels() {
 }
 
 #[test]
+#[ignore = "local synthetic patterns only, requires bundled media tools"]
+fn offline_h3_locked_timeline() {
+    let _engine = Engine::start().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = synthetic(dir.path(), "320x192", "24", "18", true);
+    let win = Window::create(isolated(dir.path())).unwrap();
+    win.state.borrow_mut().open_video(path.clone());
+    wait_until(&win, |a| a.frame.is_some());
+    let mut state = win.state.borrow_mut();
+    let s = &mut *state;
+    s.app.from = 2.;
+    s.app.to = 12.;
+    s.activate(H3);
+    s.layout();
+    let dpi = unsafe { GetDpiForWindow(win.hwnd) };
+    let point = |x: i32, y: i32| (px(x, dpi) | (px(y, dpi) << 16)) as isize;
+    let stop = AtomicBool::new(false);
+    for (preset, n) in h3::Length::ALL.into_iter().zip([124, 141, 175, 192]) {
+        let button = s.ui.bounds(Length(preset)).unwrap();
+        s.activate(s.ui.hit(button.cx(), button.cy()));
+        s.layout();
+        assert_eq!(s.app.locked_length(), Some(preset));
+        assert!(s.ui.bounds(Handle(true)).is_none());
+        let t = s.ui.track;
+        // Start in the unselected area, then cross both edges.
+        let press = point(t.x + 10, t.cy());
+        s.pointer(WM_LBUTTONDOWN, press);
+        assert_eq!(s.ui.down, MoveRange);
+        assert_eq!(s.app.from, 0.);
+        s.layout();
+        let left = s.ui.bounds(MoveRange).unwrap();
+        s.pointer(WM_MOUSEMOVE, point(t.right() + 12, t.cy()));
+        s.pointer(WM_LBUTTONUP, point(t.right() + 12, t.cy()));
+        s.layout();
+        let right = s.ui.bounds(MoveRange).unwrap();
+        assert!(right.cx() > left.cx());
+        assert!((s.app.to - 18.).abs() < 1e-6);
+        assert_eq!(h3::frames(s.app.to - s.app.from), n);
+        // Existing selection and badge both preserve the grab point.
+        let start = s.app.from;
+        let grab = point(t.right() - 18, t.cy());
+        s.pointer(WM_LBUTTONDOWN, grab);
+        assert!((s.app.from - start).abs() < 1e-6);
+        s.pointer(WM_MOUSEMOVE, point(t.cx(), t.cy()));
+        s.pointer(WM_LBUTTONUP, point(t.cx(), t.cy()));
+        assert!(s.app.from < start);
+        s.layout();
+        let tag = s.ui.bounds(MoveRange).unwrap();
+        s.pointer(WM_LBUTTONDOWN, point(tag.cx(), tag.cy()));
+        s.pointer(WM_LBUTTONUP, point(t.x, tag.cy()));
+        assert_eq!(s.app.from, 0.);
+        s.layout();
+        s.key_with_modifiers(VK_END, false, false);
+        assert!((s.app.to - 18.).abs() < 1e-6);
+        s.range(false, 10.);
+        assert!((s.app.to - 10.).abs() < 1e-6);
+        s.range(true, 2.);
+        assert_eq!(s.app.from, 2.);
+        let opts = s.app.options();
+        let source = s.app.media.as_ref().unwrap();
+        assert_eq!(h3::check(source, &opts).unwrap(), n);
+        let output = media::local::export(&path, source, opts, dir.path(), &stop, |_| {}).unwrap();
+        verify_target(&output, 320, 192, n, true);
+    }
+    s.activate(Reset);
+    assert!(s.app.locked_length().is_none());
+    s.activate(Length(h3::Length::Seven));
+    s.activate(H3);
+    assert_eq!((s.app.from, s.app.to), (2., 12.));
+    assert!(s.app.locked_length().is_none());
+    s.app.media.as_mut().unwrap().duration = Some(6.);
+    s.app.from = 0.;
+    s.app.to = 6.;
+    s.activate(H3);
+    s.layout();
+    assert!(s.ui.bounds(Length(h3::Length::Six)).is_some());
+    assert!(s.ui.bounds(Length(h3::Length::Seven)).is_none());
+    s.activate(Length(h3::Length::Eight));
+    assert!(s.app.locked_length().is_none());
+}
+
+#[test]
 #[ignore = "only the synthetic loopback video from tests/media.cjs"]
 fn fixture_h3_download() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,8 +434,10 @@ fn fixture_h3_download() {
     app.advanced.name = "Test target".into();
     app.toggle_h3();
     app.set_h3_rotation(Deg270);
+    app.set_length(Some(h3::Length::Six));
+    app.set_range(true, 2.5);
     let output = media::download(&media, app.options(), dir.path(), &stop, |_| {}).unwrap();
     assert_eq!(output.file_name().unwrap(), "Test target_H3.mp4");
-    verify_target(&output, 192, 320, 192, true);
+    verify_target(&output, 192, 320, 141, true);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

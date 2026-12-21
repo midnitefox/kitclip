@@ -42,6 +42,52 @@ pub const MAX: u32 = 345;
 // rounding when a previously exported H3 clip is loaded again.
 const TIME_EPS: f64 = 1e-6;
 
+/// The labels are rounded. The actual window always spans whole H3 frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Length {
+    Five,
+    Six,
+    Seven,
+    Eight,
+}
+
+impl Length {
+    pub const ALL: [Self; 4] = [Self::Five, Self::Six, Self::Seven, Self::Eight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Five => "5s",
+            Self::Six => "6s",
+            Self::Seven => "7s",
+            Self::Eight => "8s",
+        }
+    }
+
+    pub fn seconds(self) -> f64 {
+        // Nearest 17k + 5 counts at 24 fps.
+        let count = match self {
+            Self::Five => 124,
+            Self::Six => 141,
+            Self::Seven => 175,
+            Self::Eight => 192,
+        };
+        count as f64 / FPS
+    }
+
+    pub fn fits(self, total: f64) -> bool {
+        total.is_finite() && total + TIME_EPS >= self.seconds()
+    }
+
+    pub fn positioned(self, total: f64, start: f64) -> Range {
+        let length = self.seconds();
+        let start = start.clamp(0., (total - length).max(0.));
+        Range {
+            start,
+            end: (start + length).min(total),
+        }
+    }
+}
+
 pub fn frames(seconds: f64) -> u32 {
     (seconds * FPS).round() as u32
 }

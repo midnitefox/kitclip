@@ -2,7 +2,7 @@
 //! we paint, including the moving/scrolling areas and the title bar.
 use crate::{
     Color,
-    media::Container,
+    media::{Container, h3::Rotation},
     model::{App, Choice, Field, time},
     paint::{CENTER, Canvas, LEFT, RIGHT, Rect, r},
 };
@@ -34,6 +34,7 @@ pub enum Hit {
     Paste,
     OpenFile,
     H3,
+    Rotate(Rotation),
     Play,
     Video,
     Audio,
@@ -502,12 +503,7 @@ impl Scene<'_> {
         if let Some(m) = &a.media {
             if let Some(f) = &a.frame {
                 self.c.fill(v, 0, 0x0b0b0e);
-                let k = (v.w as f32 / f.w as f32).min(v.h as f32 / f.h as f32);
-                let (w, h) = (
-                    (k * f.w as f32).round() as i32,
-                    (k * f.h as f32).round() as i32,
-                );
-                self.c.frame(r(v.cx() - w / 2, v.cy() - h / 2, w, h), f);
+                self.c.frame(v, f, a.h3_rotation().unwrap_or_default());
             }
             if !a.playing || a.frame.is_none() || self.hot(Play) {
                 let (fg, muted) = if a.frame.is_some() {
@@ -653,7 +649,6 @@ impl Scene<'_> {
             "AAC · 32 kHz stereo"
         };
         for (i, (name, value)) in [
-            ("Target", "MiniMax H3"),
             ("Video", "H.264 · MP4"),
             ("Output", "24 fps · 720p max"),
             ("Audio", audio),
@@ -673,7 +668,30 @@ impl Scene<'_> {
             );
             self.c.fill(r(b.x, top + row - 1, b.w, 1), 0, p.line);
         }
-        let name_y = y + 4 * row + 7;
+        let top = y + 3 * row + 8;
+        self.small(r(b.x, top, 74, 30), "Rotate ↻");
+        let left = b.x + 76;
+        let stride = (b.w - 76 + 5) / 4;
+        for (i, (angle, label)) in [
+            (Rotation::Deg0, "0°"),
+            (Rotation::Deg90, "90°"),
+            (Rotation::Deg180, "180°"),
+            (Rotation::Deg270, "270°"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = left + i as i32 * stride;
+            self.button(
+                Rotate(angle),
+                r(x, top, if i == 3 { b.right() - x } else { stride - 5 }, 30),
+                label,
+                "",
+                !a.busy,
+                a.h3_rotation() == Some(angle),
+            );
+        }
+        let name_y = (top + 36).max(y + 4 * row + 7);
         self.label(r(b.x, name_y, b.w, 20), "File name");
         self.field(
             Name,

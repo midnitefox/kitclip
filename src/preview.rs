@@ -22,6 +22,25 @@ pub struct Frame {
     pub pixels: Vec<u8>,
     pub at: Option<f64>,
 }
+impl Frame {
+    /// Keep the fixed-size pipe, but exclude the transparent padding added by
+    /// the decoder. Real black borders in a recording are opaque and remain.
+    pub fn picture_rect(&self) -> (i32, i32, i32, i32) {
+        let opaque = |x: i32, y: i32| self.pixels[((y * self.w + x) * 4 + 3) as usize] != 0;
+        let (cx, cy) = (self.w / 2, self.h / 2);
+        let x = (0..cx).find(|&x| opaque(x, cy)).unwrap_or(0);
+        let y = (0..cy).find(|&y| opaque(cx, y)).unwrap_or(0);
+        let right = (cx..self.w)
+            .rev()
+            .find(|&x| opaque(x, cy))
+            .unwrap_or(self.w - 1);
+        let bottom = (cy..self.h)
+            .rev()
+            .find(|&y| opaque(cx, y))
+            .unwrap_or(self.h - 1);
+        (x, y, right + 1 - x, bottom + 1 - y)
+    }
+}
 pub enum Input {
     Url(String),
     File(std::path::PathBuf),
@@ -180,7 +199,9 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
             },
             "-an",
             "-vf",
-            "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+            // Reserve zero alpha for our padding so transparent source pixels
+            // can never be mistaken for borders when the picture turns.
+            "scale=640:360:force_original_aspect_ratio=decrease:reset_sar=1,format=bgra,lutrgb=a=255,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black@0",
             "-pix_fmt",
             "bgra",
             "-threads",

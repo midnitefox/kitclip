@@ -35,7 +35,7 @@ For a fixed installation, `scripts/Register-OpenWith.ps1 -Executable <path-to-Ki
 
 ### MiniMax H3 preset in the Windows development build
 
-After loading a local file or a link, select **H3** in the options panel. Adjust the markers and check the duration and frame count before choosing **Save H3 clip**. Turning H3 off restores your original range and format choices. Kitclip prepares the target video locally and leaves the character swap to your workflow.
+After loading a local file or a link, select **H3** in the options panel. Choose **0°, 90°, 180° or 270°** to rotate clockwise from the original display orientation. The preview turns immediately. The exported frames include the rotation, so players and H3 see the same orientation. Adjust the markers and check the duration and frame count before choosing **Save H3 clip**. Turning H3 off restores your original range and format choices. Kitclip prepares the target video locally and leaves the character swap to your workflow.
 
 - The timeline snaps to **56–345 frames** at 24 fps (about 2.33–14.38 seconds). These are the lengths in the [MiniMax H3 reference window](https://github.com/MiniMax-AI/MiniMax-H3/blob/main/README.md) that satisfy [ComfyUI’s frame-count rule](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy_extras/nodes_minimax_h3.py). Longer selections start with the longest usable clip. Move either marker to adjust it.
 - The picture fits a 720p limit with canvas dimensions in multiples of 32. Full HD landscape becomes 1248 × 704, portrait becomes 704 × 1248, and square footage fits 704 × 704. Small borders preserve framing. Kitclip keeps the original playback speed.

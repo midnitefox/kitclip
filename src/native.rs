@@ -504,6 +504,7 @@ impl State {
                     a.inspect(&a.url.clone())
                 }
             }
+            Rotate(angle) => a.set_h3_rotation(angle),
             H3 if !a.busy => {
                 self.still = None;
                 self.ui.menu = None;

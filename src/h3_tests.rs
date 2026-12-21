@@ -1,5 +1,6 @@
 use super::local_tests::wait_until;
 use super::*;
+use crate::media::h3::Rotation::{Deg0, Deg90, Deg180, Deg270};
 use crate::media::{self, Container, Format, h3};
 use std::{path::Path, sync::atomic::AtomicBool};
 
@@ -74,7 +75,7 @@ fn verify_target(path: &Path, width: u32, height: u32, n: u32, sound: bool) {
     assert!(path.file_stem().unwrap().to_string_lossy().ends_with("_H3"));
     assert_eq!(path.extension().unwrap(), "mp4");
     let output=crate::process::command("ffprobe").unwrap().args(["-v","error","-threads","1","-count_frames",
-       "-show_entries","stream=codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,pix_fmt,sample_rate,channels,duration,sample_aspect_ratio","-of","json"])
+       "-show_entries","stream=codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,pix_fmt,sample_rate,channels,duration,sample_aspect_ratio:stream_side_data=rotation","-of","json"])
        .arg(path).output().unwrap();
     assert!(output.status.success());
     let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -84,6 +85,11 @@ fn verify_target(path: &Path, width: u32, height: u32, n: u32, sound: bool) {
     assert_eq!(video["height"], height);
     assert_eq!(video["sample_aspect_ratio"], "1:1");
     assert_eq!(video["codec_name"], "h264");
+    assert!(!video["side_data_list"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|s| s["rotation"].as_f64().unwrap_or(0.) != 0.)
+    }));
     assert_eq!(video["pix_fmt"], "yuv420p");
     assert_eq!(video["r_frame_rate"], "24/1");
     assert_eq!(video["avg_frame_rate"], "24/1");
@@ -127,6 +133,14 @@ fn offline_h3_files() {
         let out =
             media::local::export(&path, &media, app.options(), dir.path(), &stop, |_| {}).unwrap();
         verify_target(&out, width, height, n, audio);
+        if size == "1920x1080" {
+            app.set_h3_rotation(Deg90);
+            app.advanced.name = "Rotated portrait".into();
+            let rotated =
+                media::local::export(&path, &media, app.options(), dir.path(), &stop, |_| {})
+                    .unwrap();
+            verify_target(&rotated, 704, 1248, n, audio);
+        }
         let reopened = media::local::inspect(&out, &stop).unwrap();
         let mut second = isolated(dir.path());
         second.to = reopened.duration.unwrap();
@@ -160,6 +174,7 @@ fn offline_h3_controls() {
     assert!(s.app.h3());
     assert_eq!(s.app.options().format, Format::Video);
     assert_eq!(h3::frames(s.app.to - s.app.from), 124);
+    assert_eq!(s.app.h3_rotation(), Some(Deg0));
     s.app.advanced.name.clear();
     for (width, height, theme, name) in [
         (1024, 740, Color::Dark, "dark"),
@@ -172,6 +187,16 @@ fn offline_h3_controls() {
         assert!(s.ui.bounds(Audio).is_none() && s.ui.bounds(More).is_none());
         assert!(s.ui.bounds(H3).is_some());
         assert!(s.ui.bounds(Edit(Name)).unwrap().bottom() < s.ui.bounds(Choose).unwrap().y);
+        for angle in [Deg0, Deg90, Deg180, Deg270] {
+            let control = s.ui.bounds(Rotate(angle)).unwrap();
+            assert!(control.right() <= s.ui.bounds(H3).unwrap().right());
+            s.activate(s.ui.hit(control.cx(), control.cy()));
+            assert_eq!(s.app.h3_rotation(), Some(angle));
+            assert_eq!(s.app.options().advanced.h3, Some(angle));
+            assert_eq!(h3::frames(s.app.to - s.app.from), 124);
+        }
+        s.activate(Rotate(Deg90));
+        view::render(&mut c, &mut s.ui, &s.app);
         c.save(&format!("target/native-h3-{name}.png"));
     }
     s.ui.focus = Handle(false);
@@ -181,6 +206,8 @@ fn offline_h3_controls() {
     assert_eq!(s.app.from, 0.);
     assert_eq!(s.app.to, 345. / 24.);
     s.activate(H3);
+    assert!(s.app.h3_rotation().is_none());
+    assert!(s.app.options().advanced.h3.is_none());
     assert_eq!((s.app.from, s.app.to), (2., 7.));
     assert_eq!(s.app.options().format, Format::Audio);
     assert_eq!(s.app.options().advanced.container, Container::Flac);
@@ -191,6 +218,112 @@ fn offline_h3_controls() {
     s.app.from = 0.;
     s.activate(H3);
     assert!(!s.app.h3() && s.app.error);
+}
+
+fn first_corner(path: &Path) -> [u8; 3] {
+    // Decode raw pixels without applying orientation tags. A correct player
+    // must not need to know about a display matrix to see the requested turn.
+    let frame = crate::process::command("ffmpeg")
+        .unwrap()
+        .args(["-v", "error", "-nostdin", "-noautorotate", "-i"])
+        .arg(path)
+        .args([
+            "-vf",
+            "crop=16:16:32:32",
+            "-an",
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(frame.status.success());
+    frame.stdout[0..3].try_into().unwrap()
+}
+
+#[test]
+#[ignore = "uses synthetic four-color video and bundled tools"]
+fn offline_h3_rotation_pixels() {
+    let _engine = Engine::start().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corners.mp4");
+    let status = crate::process::command("ffmpeg")
+        .unwrap()
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            concat!(
+                "color=red:s=320x192:r=24,drawbox=160:0:160:96:lime:t=fill,",
+                "drawbox=0:96:160:96:blue:t=fill,drawbox=160:96:160:96:white:t=fill"
+            ),
+            "-t",
+            "3",
+            "-threads",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let phone = dir.path().join("phone.mp4");
+    let status = crate::process::command("ffmpeg")
+        .unwrap()
+        .args(["-nostdin", "-v", "error", "-display_rotation", "90", "-i"])
+        .arg(&path)
+        .args(["-c", "copy"])
+        .arg(&phone)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let stop = AtomicBool::new(false);
+    let win = Window::create(isolated(dir.path())).unwrap();
+    for (source, phone_turn) in [(&path, 0), (&phone, 3)] {
+        win.state.borrow_mut().open_video(source.to_owned());
+        wait_until(&win, |a| a.frame.is_some());
+        let mut state = win.state.borrow_mut();
+        let s = &mut *state;
+        assert!(!s.app.h3());
+        s.activate(H3);
+        let media = s.app.media.as_ref().unwrap().clone();
+        for (i, angle) in [Deg0, Deg90, Deg180, Deg270].into_iter().enumerate() {
+            let net = (i + phone_turn) % 4;
+            let target = [[255, 0, 0], [0, 0, 255], [255, 255, 255], [0, 255, 0]][net];
+            let (w, h) = if net % 2 == 0 { (320, 192) } else { (192, 320) };
+            s.activate(Rotate(angle));
+            s.app.advanced.name = format!("turn-{phone_turn}-{i}");
+            let out =
+                media::local::export(source, &media, s.app.options(), dir.path(), &stop, |_| {})
+                    .unwrap();
+            verify_target(&out, w, h, 56, false);
+            let c = Canvas::new(320, 320, 96);
+            c.frame(
+                crate::paint::r(0, 0, 320, 320),
+                s.app.frame.as_ref().unwrap(),
+                s.app.h3_rotation().unwrap(),
+            );
+            let [_, r, g, b] = c.pixel(95, 95).to_be_bytes();
+            for corner in [[r, g, b], first_corner(&out)] {
+                assert!(
+                    corner.iter().zip(target).all(|(v, e)| v.abs_diff(e) < 12),
+                    "source={phone_turn}, rotation={angle:?}, got {corner:?}, expected {target:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -207,8 +340,9 @@ fn fixture_h3_download() {
     app.to = 9.2;
     app.advanced.name = "Test target".into();
     app.toggle_h3();
+    app.set_h3_rotation(Deg270);
     let output = media::download(&media, app.options(), dir.path(), &stop, |_| {}).unwrap();
     assert_eq!(output.file_name().unwrap(), "Test target_H3.mp4");
-    verify_target(&output, 320, 192, 192, true);
+    verify_target(&output, 192, 320, 192, true);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

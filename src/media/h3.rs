@@ -9,6 +9,30 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+/// Clockwise, relative to the normal display orientation of the source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl Rotation {
+    pub fn swaps_axes(self) -> bool {
+        matches!(self, Self::Deg90 | Self::Deg270)
+    }
+    fn filter(self) -> &'static str {
+        match self {
+            Self::Deg0 => "",
+            Self::Deg90 => "transpose=clock,",
+            Self::Deg180 => "hflip,vflip,",
+            Self::Deg270 => "transpose=cclock,",
+        }
+    }
+}
+
 pub const FPS: f64 = 24.0;
 pub const STEP: f64 = 17.0 / FPS;
 // Intersection of the 2–15 s reference window with the 17k+5 frame grid.
@@ -78,7 +102,7 @@ struct Canvas {
     picture_h: u32,
 }
 
-fn canvas(video: &Value) -> Result<Canvas, String> {
+fn canvas(video: &Value, rotation: Rotation) -> Result<Canvas, String> {
     let sar = video["sample_aspect_ratio"]
         .as_str()
         .and_then(|s| {
@@ -93,13 +117,14 @@ fn canvas(video: &Value) -> Result<Canvas, String> {
         return Err("Can’t read the dimensions of this video.".into());
     }
     // FFmpeg auto-rotates phone footage before applying our filters.
-    if video["side_data_list"].as_array().is_some_and(|list| {
+    let source_swaps_axes = video["side_data_list"].as_array().is_some_and(|list| {
         list.iter().any(|s| {
             s["rotation"]
                 .as_f64()
                 .is_some_and(|angle| angle.round().abs() % 180. == 90.)
         })
-    }) {
+    });
+    if source_swaps_axes != rotation.swaps_axes() {
         std::mem::swap(&mut w, &mut h);
     }
     // 704 is the largest multiple of 32 below the requested 720p ceiling.
@@ -166,7 +191,8 @@ pub fn export(
 ) -> Result<PathBuf, String> {
     let n = check(media, opts)?;
     let info = local::probe(path, stop)?;
-    let size = canvas(local::video_stream(&info)?)?;
+    let rotation = opts.advanced.h3.ok_or("Select the H3 preset first.")?;
+    let size = canvas(local::video_stream(&info)?, rotation)?;
     let audio = info["streams"]
         .as_array()
         .is_some_and(|s| s.iter().any(|s| s["codec_type"] == "audio"));
@@ -198,8 +224,12 @@ pub fn export(
     }
     cmd.arg("-i").arg(path);
     let vf = format!(
-        "fps=24:start_time=0:round=near:eof_action=pass,trim=end_frame={n},scale={}:{}:flags=lanczos,setsar=1,pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p",
-        size.picture_w, size.picture_h, size.width, size.height
+        "fps=24:start_time=0:round=near:eof_action=pass,trim=end_frame={n},{}scale={}:{}:flags=lanczos,setsar=1,pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p",
+        rotation.filter(),
+        size.picture_w,
+        size.picture_h,
+        size.width,
+        size.height
     );
     cmd.args([
         "-t",

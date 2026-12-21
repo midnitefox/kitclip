@@ -60,7 +60,7 @@ pub struct Advanced {
     pub container: Container,
     pub fast_cut: bool,
     #[serde(skip)]
-    pub h3: bool,
+    pub h3: Option<h3::Rotation>,
     pub metadata: bool,
     pub rate: u16,
     pub retries: Option<u8>,
@@ -362,7 +362,7 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), Stri
             "--downloader-args",
             "ffmpeg_i:-rw_timeout 15000000 -timeout 15000000",
             "--downloader-args",
-            if extra.h3 {
+            if extra.h3.is_some() {
                 "ffmpeg_o:-threads 2 -preset veryfast -crf 12"
             } else {
                 "ffmpeg_o:-threads 2"
@@ -438,7 +438,11 @@ fn filename(media: &Media, options: &Options, extension: &str) -> String {
         .filter(|_| custom.is_empty())
         .map(|r| format!(" [{:.2}-{:.2}]", r.start, r.end))
         .unwrap_or_default();
-    let suffix = if options.advanced.h3 { "_H3" } else { "" };
+    let suffix = if options.advanced.h3.is_some() {
+        "_H3"
+    } else {
+        ""
+    };
     format!("{prefix}{name}{section}{suffix}")
 }
 
@@ -474,7 +478,7 @@ pub fn download(
     mut progress: impl FnMut(f64) + Send,
 ) -> Result<PathBuf, String> {
     let _guard = crate::updater::MEDIA.read().unwrap();
-    if opts.advanced.h3 {
+    if opts.advanced.h3.is_some() {
         h3::check(media, &opts)?;
     }
     if (opts.clip.is_some()
@@ -497,7 +501,7 @@ pub fn download(
         if let Some(raw) = line.strip_prefix("STEP ")
             && let Ok(n) = raw.trim_end_matches('%').trim().parse::<f64>()
         {
-            progress(n.clamp(0., 100.) * if opts.advanced.h3 { 0.5 } else { 1. });
+            progress(n.clamp(0., 100.) * if opts.advanced.h3.is_some() { 0.5 } else { 1. });
         } else if let Some(raw) = line.strip_prefix("FILE ") {
             saved = serde_json::from_str::<PathBuf>(raw).ok();
         }
@@ -545,7 +549,7 @@ pub fn download(
     if !file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Err("The download was empty. Try another quality or time range.".into());
     }
-    if opts.advanced.h3 {
+    if opts.advanced.h3.is_some() {
         // yt-dlp has already sought to the requested time. Encode only the
         // temporary download, and retain the original range in the name.
         return h3::export(&file, 0., media, &opts, folder, stop, |n| {

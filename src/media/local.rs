@@ -127,7 +127,7 @@ pub fn export(
     if !path.is_file() {
         return Err("The original video is no longer available.".into());
     }
-    if opts.advanced.h3 {
+    if opts.advanced.h3.is_some() {
         return super::h3::export(
             path,
             opts.clip.map_or(0., |r| r.start),

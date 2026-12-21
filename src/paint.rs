@@ -566,7 +566,44 @@ impl Canvas {
             );
         }
     }
-    pub fn frame(&self, b: Rect, frame: &crate::preview::Frame) {
+    pub fn frame(
+        &self,
+        area: Rect,
+        frame: &crate::preview::Frame,
+        rotation: crate::media::h3::Rotation,
+    ) {
+        use crate::media::h3::Rotation;
+        let (sx, sy, sw, sh) = frame.picture_rect();
+        let (width, height) = if rotation.swaps_axes() {
+            (sh, sw)
+        } else {
+            (sw, sh)
+        };
+        let scale = (area.w as f32 / width as f32).min(area.h as f32 / height as f32);
+        let w = (width as f32 * scale).round() as i32;
+        let h = (height as f32 * scale).round() as i32;
+        let b = r(area.cx() - w / 2, area.cy() - h / 2, w, h);
+        // Destination of the original top-left, top-right and bottom-left.
+        // Changing the mapping rotates even paused frames without another seek.
+        let tl = Point { X: b.x, Y: b.y };
+        let tr = Point {
+            X: b.right(),
+            Y: b.y,
+        };
+        let br = Point {
+            X: b.right(),
+            Y: b.bottom(),
+        };
+        let bl = Point {
+            X: b.x,
+            Y: b.bottom(),
+        };
+        let points = match rotation {
+            Rotation::Deg0 => [tl, tr, bl],
+            Rotation::Deg90 => [tr, br, tl],
+            Rotation::Deg180 => [br, bl, tr],
+            Rotation::Deg270 => [bl, tl, br],
+        };
         let mut img = null_mut();
         unsafe {
             GdipCreateBitmapFromScan0(
@@ -577,7 +614,23 @@ impl Canvas {
                 frame.pixels.as_ptr(),
                 &mut img,
             );
-            GdipDrawImageRectI(self.g, img.cast(), b.x, b.y, b.w, b.h);
+            if img.is_null() {
+                return;
+            }
+            GdipDrawImagePointsRectI(
+                self.g,
+                img.cast(),
+                points.as_ptr(),
+                3,
+                sx,
+                sy,
+                sw,
+                sh,
+                UnitPixel,
+                null(),
+                0,
+                null_mut(),
+            );
             GdipDisposeImage(img.cast());
         }
     }

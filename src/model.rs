@@ -67,14 +67,15 @@ impl Notify {
         }
     }
 }
-struct BeforeH3 {
+struct H3Session {
+    rotation: media::h3::Rotation,
     range: Range,
     audio: bool,
     name: String,
 }
 
 pub struct App {
-    before_h3: Option<BeforeH3>,
+    h3_session: Option<H3Session>,
     pub settings: Settings,
     pub updating: Option<Request>,
     pub update_note: String,
@@ -123,7 +124,7 @@ impl App {
             offer: false,
             update_stop: Arc::default(),
             retry_after: 0,
-            before_h3: None,
+            h3_session: None,
             url: String::new(),
             local: None,
             media: None,
@@ -272,14 +273,26 @@ impl App {
         self.duration() > 0. && (self.from > 0. || self.to < self.duration())
     }
     pub fn h3(&self) -> bool {
-        self.before_h3.is_some()
+        self.h3_session.is_some()
+    }
+
+    pub fn h3_rotation(&self) -> Option<media::h3::Rotation> {
+        self.h3_session.as_ref().map(|s| s.rotation)
+    }
+
+    pub fn set_h3_rotation(&mut self, rotation: media::h3::Rotation) {
+        if !self.busy
+            && let Some(session) = self.h3_session.as_mut()
+        {
+            session.rotation = rotation;
+        }
     }
 
     pub fn toggle_h3(&mut self) {
         if self.busy || self.loading {
             return;
         }
-        if let Some(previous) = self.before_h3.take() {
+        if let Some(previous) = self.h3_session.take() {
             self.audio = previous.audio;
             self.advanced.name = previous.name;
             self.from = previous.range.start;
@@ -307,7 +320,8 @@ impl App {
                 );
                 return;
             };
-            self.before_h3 = Some(BeforeH3 {
+            self.h3_session = Some(H3Session {
+                rotation: media::h3::Rotation::default(),
                 range: Range {
                     start: self.from,
                     end: self.to,
@@ -319,7 +333,7 @@ impl App {
             self.from = range.start;
             self.to = range.end;
             self.note(
-                "H3 is on. The markers snap to compatible clip lengths.",
+                "MiniMax H3 · Rotation is clockwise. Clip lengths snap to fit.",
                 false,
             );
         }
@@ -481,7 +495,7 @@ impl App {
                     end: self.to,
                 }),
                 advanced: Advanced {
-                    h3: true,
+                    h3: self.h3_rotation(),
                     name: self.advanced.name.clone(),
                     ..Advanced::default()
                 },
@@ -531,7 +545,7 @@ impl App {
         self.saved = None;
         self.url.clear();
         self.local = None;
-        if let Some(previous) = self.before_h3.take() {
+        if let Some(previous) = self.h3_session.take() {
             self.audio = previous.audio;
         }
         self.height = 0;

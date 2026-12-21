@@ -12,6 +12,8 @@ use Hit::*;
 use std::{
     cell::RefCell,
     fs,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
     process::Command,
     ptr::{null, null_mut},
 };
@@ -24,6 +26,7 @@ use windows_sys::{
             Controls::{EM_LIMITTEXT, EM_SETSEL, WM_MOUSELEAVE},
             HiDpi::*,
             Input::KeyboardAndMouse::*,
+            Shell::{DragFinish, DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
         },
     },
@@ -33,6 +36,8 @@ use windows_sys::{
 const WAKE: u32 = WM_APP + 12;
 const PICK: u32 = WM_APP + 13;
 const REICON: u32 = WM_APP + 14;
+const OPEN_VIDEO: u32 = WM_APP + 15;
+const STILL: usize = 4;
 const SLIDE: usize = 1;
 const TYPING: usize = 2;
 const UPDATES: usize = 3;
@@ -124,6 +129,24 @@ fn window_command(k: Hit, zoom: bool) -> Option<u32> {
     }
 }
 
+// Query the full UTF-16 path and always release the shell's HDROP handle.
+unsafe fn dropped_video(drop: HDROP) -> Option<PathBuf> {
+    unsafe {
+        let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
+        let path = if count == 1 {
+            let len = DragQueryFileW(drop, 0, null_mut(), 0);
+            let mut path = vec![0u16; len as usize + 1];
+            let n = DragQueryFileW(drop, 0, path.as_mut_ptr(), len + 1);
+            (n > 0 && n == len)
+                .then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..n as usize])))
+        } else {
+            None
+        };
+        DragFinish(drop);
+        path
+    }
+}
+
 struct State {
     hwnd: HWND,
     app: App,
@@ -136,6 +159,7 @@ struct State {
     brush: HBRUSH,
     icons: [HICON; 2],
     closing: bool,
+    still: Option<(u64, f64)>,
 }
 impl State {
     fn new(hwnd: HWND, mut app: App) -> Self {
@@ -152,6 +176,7 @@ impl State {
             brush: null_mut(),
             icons: [null_mut(); 2],
             closing: false,
+            still: None,
         }
     }
     fn icons(&mut self) {
@@ -321,14 +346,46 @@ impl State {
             return;
         }
         match k {
-            Link if text.trim().is_empty() => self.app.clear(),
+            Link if text.trim().is_empty() && self.app.local.is_none() => self.app.clear(),
             Link if text != self.app.url => self.app.inspect(&text),
             Name => self.app.advanced.name = text.trim().to_owned(),
             Start | End => match parse_time(&text) {
-                Some(t) => self.app.set_range(k == Start, t),
+                Some(t) => self.range(k == Start, t),
                 None => self.app.note("Enter seconds, mm:ss or hh:mm:ss.", true),
             },
             _ => {}
+        }
+    }
+    fn open_video(&mut self, path: PathBuf) {
+        if self.app.busy || self.ui.modal || self.closing {
+            return;
+        }
+        self.end_edit(false);
+        self.ui.menu = None;
+        self.ui.down = Blank;
+        self.ui.change_page(false, false);
+        self.app.open_file(path);
+        redraw(self.hwnd);
+    }
+    fn range(&mut self, first: bool, t: f64) {
+        self.app.set_range(first, t);
+        if self.app.local.is_some() && self.app.media.is_some() && !self.app.busy {
+            // Debounce drag input, so a seek doesn't spawn one decoder per pixel.
+            let at = if first {
+                self.app.from
+            } else {
+                let interval = self
+                    .app
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.frame_interval)
+                    .unwrap_or(1. / 30.);
+                (self.app.to - interval).max(self.app.from)
+            };
+            self.still = Some((self.app.sink.id, at));
+            unsafe {
+                SetTimer(self.hwnd, STILL, 110, None);
+            }
         }
     }
     fn paste(&mut self) {
@@ -434,8 +491,19 @@ impl State {
             }
             Edit(k) => self.begin_edit(k),
             Paste => self.paste(),
+            OpenFile if !a.busy && !self.ui.modal => unsafe {
+                self.end_edit(false);
+                self.ui.menu = None;
+                PostMessageW(self.hwnd, OPEN_VIDEO, 0, 0);
+            },
             Clear => a.clear(),
-            Retry => a.inspect(&a.url.clone()),
+            Retry => {
+                if let Some(path) = a.local.clone() {
+                    self.open_video(path)
+                } else {
+                    a.inspect(&a.url.clone())
+                }
+            }
             Video | Audio if !a.busy => a.audio = id == Audio,
             Select(kind) => self.ui.menu = Some((kind, a.choices(kind).1)),
             Item(i) => {
@@ -451,8 +519,8 @@ impl State {
                 PostMessageW(self.hwnd, PICK, 0, 0);
             },
             Reset if !a.busy => {
-                a.set_range(true, 0.);
                 a.set_range(false, a.duration());
+                self.range(true, 0.);
             }
             Play => {
                 if a.playing {
@@ -490,8 +558,7 @@ impl State {
             }
             Handle(first) => {
                 let b = self.ui.track;
-                self.app
-                    .set_range(first, (x - b.x) as f64 * self.app.duration() / b.w as f64);
+                self.range(first, (x - b.x) as f64 * self.app.duration() / b.w as f64);
             }
             Scroll => {
                 let b = self.ui.scroll_area;
@@ -507,7 +574,7 @@ impl State {
         let (x, y) = coords(self.hwnd, l, screen, unsafe { GetDpiForWindow(self.hwnd) });
         let mut hit = self.ui.hit(x, y);
         if matches!(msg, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) {
-            self.end_edit(!matches!(hit, Clear | Paste | Close));
+            self.end_edit(!matches!(hit, Clear | Paste | OpenFile | Close));
             self.ui.keyboard = false;
             if hit == Track || matches!(hit, Handle(_)) {
                 let t = self.ui.track;
@@ -581,8 +648,13 @@ impl State {
         redraw(self.hwnd)
     }
     fn key(&mut self, key: u16) -> bool {
-        let ctrl = held(VK_CONTROL);
-        let shift = held(VK_SHIFT);
+        self.key_with_modifiers(key, held(VK_CONTROL), held(VK_SHIFT))
+    }
+    fn key_with_modifiers(&mut self, key: u16, ctrl: bool, shift: bool) -> bool {
+        if ctrl && key == VK_O && !self.ui.modal {
+            self.activate(OpenFile);
+            return true;
+        }
         if let Some(field) = self.ui.active {
             match key {
                 VK_ESCAPE => self.end_edit(false),
@@ -630,7 +702,7 @@ impl State {
                     let first = focus == Handle(true);
                     let current = if first { self.app.from } else { self.app.to };
                     let step = if shift { 1. } else { 0.01 };
-                    self.app.set_range(
+                    self.range(
                         first,
                         match key {
                             VK_HOME => 0.,
@@ -727,11 +799,46 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         let Some(cell) = ptr.as_ref() else {
             return DefWindowProcW(hwnd, msg, w, l);
         };
+        if msg == WM_DROPFILES {
+            let path = dropped_video(w as HDROP);
+            if let Ok(mut s) = cell.try_borrow_mut()
+                && !s.app.busy
+                && !s.ui.modal
+            {
+                if let Some(path) = path {
+                    s.open_video(path)
+                } else {
+                    s.app.note("Drop one video at a time.", true);
+                    redraw(hwnd);
+                }
+            }
+            return 0;
+        }
+        if msg == OPEN_VIDEO {
+            {
+                let s = cell.borrow();
+                if s.app.busy || s.ui.modal || s.closing {
+                    return 0;
+                }
+            }
+            EnableWindow(hwnd, 0);
+            let chosen = rfd::FileDialog::new()
+                .set_title("Open video")
+                .add_filter("Video files", crate::media::local::VIDEO_TYPES)
+                .pick_file();
+            EnableWindow(hwnd, 1);
+            SetActiveWindow(hwnd);
+            if let Some(path) = chosen {
+                cell.borrow_mut().open_video(path);
+            }
+            redraw(hwnd);
+            return 0;
+        }
         if msg == PICK {
             let folder = cell.borrow().app.settings.folder.clone();
             EnableWindow(hwnd, 0);
             let chosen = rfd::FileDialog::new()
-                .set_title("Save downloads to")
+                .set_title("Save to")
                 .set_directory(folder)
                 .pick_folder();
             EnableWindow(hwnd, 1);
@@ -852,6 +959,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                     return 0;
                 }
+                WM_TIMER if w == STILL => {
+                    KillTimer(hwnd, STILL);
+                    if let Some((id, at)) = s.still.take()
+                        && id == s.app.sink.id
+                        && !s.app.playing
+                        && !s.app.busy
+                        && !s.closing
+                    {
+                        s.app.preview_at(false, at);
+                    }
+                    return 0;
+                }
                 WM_TIMER if w == UPDATES => {
                     if !s.closing && !s.ui.modal {
                         s.app.schedule_update();
@@ -919,7 +1038,7 @@ impl Window {
                 .max(px(MIN_W, dpi));
             let height = px(740, dpi).min(work.bottom - work.top).max(px(MIN_H, dpi));
             let hwnd = CreateWindowExW(
-                WS_EX_APPWINDOW,
+                WS_EX_APPWINDOW | WS_EX_ACCEPTFILES,
                 class,
                 w!("Kitclip"),
                 WS_POPUP
@@ -1012,6 +1131,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Preferences::load(&config, &root.join("Clipline").join("settings.json"))
     };
     let window = Window::create(App::new(settings, config))?;
+    if let Some(arg) = std::env::args_os().nth(1) {
+        let path = PathBuf::from(arg);
+        window
+            .state
+            .borrow_mut()
+            .open_video(std::path::absolute(&path).unwrap_or(path));
+    }
     unsafe {
         ShowWindow(window.hwnd, SW_SHOW);
         UpdateWindow(window.hwnd);

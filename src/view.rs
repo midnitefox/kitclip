@@ -32,6 +32,7 @@ pub enum Hit {
     Edit(Field),
     Clear,
     Paste,
+    OpenFile,
     Play,
     Video,
     Audio,
@@ -408,7 +409,16 @@ impl Scene<'_> {
         );
         let mut t = b.inset(10, 0);
         if k == Link {
-            self.c.icon(r(b.x + 9, b.y, 18, b.h), "\u{e71b}", 14, p.sub);
+            self.c.icon(
+                r(b.x + 9, b.y, 18, b.h),
+                if self.a.local.is_some() && !active {
+                    "\u{e714}"
+                } else {
+                    "\u{e71b}"
+                },
+                14,
+                p.sub,
+            );
             t.x += 23;
             t.w -= 23;
             if !text.is_empty() && enabled {
@@ -452,12 +462,30 @@ impl Scene<'_> {
         let p = self.p;
         self.c.panel(b, 15, p.line, p.card);
         let top = b.inset(17, 0);
+        let name = a
+            .local
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy());
+        let width = top.w - 232;
         self.field(
             Link,
-            r(top.x, b.y + 17, top.w - 122, 34),
-            &a.url,
-            "Paste a video or audio link",
+            r(top.x, b.y + 17, width, 34),
+            name.as_deref().unwrap_or(&a.url),
+            if width < 240 {
+                "Paste a link"
+            } else {
+                "Paste a video or audio link"
+            },
             !a.busy,
+        );
+        self.button(
+            OpenFile,
+            r(top.right() - 222, b.y + 17, 102, 34),
+            "Open file",
+            "\u{e8e5}",
+            !a.busy,
+            false,
         );
         self.button(
             Paste,
@@ -504,7 +532,7 @@ impl Scene<'_> {
                     LEFT,
                 );
             }
-            if m.preview.is_some() && !a.busy {
+            if (a.local.is_some() || m.preview.is_some()) && !a.busy {
                 self.control(Play, v);
                 if !a.playing || self.hot(Play) {
                     let knob = r(v.cx() - 21, v.cy() - 21, 42, 42);
@@ -544,7 +572,11 @@ impl Scene<'_> {
             self.c.text(
                 r(v.x, y + 47, v.w, 24),
                 if a.loading {
-                    "Reading link…"
+                    if a.local.is_some() {
+                        "Reading video…"
+                    } else {
+                        "Reading link…"
+                    }
                 } else if a.error {
                     "Couldn’t load media"
                 } else {
@@ -555,7 +587,7 @@ impl Scene<'_> {
                 p.fg,
                 CENTER,
             );
-            if a.error && !a.url.is_empty() {
+            if a.error && (!a.url.is_empty() || a.local.is_some()) {
                 self.button(
                     Retry,
                     r(v.cx() - 46, y + 78, 92, 30),
@@ -570,7 +602,7 @@ impl Scene<'_> {
                     if a.loading {
                         "Checking formats and duration"
                     } else {
-                        "Paste a link to see the title, duration and formats."
+                        "Paste a link or drop a video here  ·  Ctrl + O"
                     },
                     13,
                     false,
@@ -613,8 +645,16 @@ impl Scene<'_> {
         let a = self.a;
         let p = self.p;
         let g = ((b.h - 197) / 3).clamp(4, 26);
-        self.c
-            .heading(r(b.x, b.y, b.w, 24), "Download options", 16, p.fg);
+        self.c.heading(
+            r(b.x, b.y, b.w, 24),
+            if a.local.is_some() {
+                "Save options"
+            } else {
+                "Download options"
+            },
+            16,
+            p.fg,
+        );
         let y = b.y + 24 + g;
         self.label(r(b.x, y, b.w, 20), "Format");
         let w = (b.w - 12) / 2;
@@ -661,6 +701,7 @@ impl Scene<'_> {
                 a.video_container
             } {
                 Container::Auto if audio => "MP3",
+                Container::Auto if a.local.is_some() && !a.advanced.fast_cut => "MP4",
                 Container::Auto => "Auto format",
                 Container::Mp4 => "MP4",
                 Container::Mkv => "MKV",
@@ -670,9 +711,15 @@ impl Scene<'_> {
             self.small(r(t.x + 34, t.y + 29, w - 37, 20), extra);
         }
         let y = y + 84 + g;
-        self.label(r(b.x, y, b.w, 20), "Quality");
+        let local_video = a.local.is_some() && !a.audio;
+        self.label(
+            r(b.x, y, b.w, 20),
+            if local_video { "Clip mode" } else { "Quality" },
+        );
         let q = r(b.x, y + 25, b.w, 32);
-        if a.audio && a.audio_container != Container::Auto {
+        if local_video {
+            self.select(Choice::Cut, q, !a.busy)
+        } else if a.audio && a.audio_container != Container::Auto {
             self.small(q, "Lossless · source quality")
         } else {
             self.select(Choice::Quality, q, !a.busy)
@@ -702,7 +749,13 @@ impl Scene<'_> {
         );
         let v = r(b.x, b.y + 36, b.w, b.h - 36);
         self.u.scroll_area = v;
-        let content = if a.audio { 341 } else { 421 };
+        let content = if a.local.is_some() {
+            178
+        } else if a.audio {
+            341
+        } else {
+            421
+        };
         self.u.max_scroll = (content - v.h).max(0);
         self.u.scroll = self.u.scroll.min(self.u.max_scroll);
         let off = self.u.scroll;
@@ -730,7 +783,7 @@ impl Scene<'_> {
         );
         self.select(Choice::Container, r(x, y + 25, w, 32), !a.busy);
         y += 66;
-        if !a.audio {
+        if !a.audio && a.local.is_none() {
             self.label(r(x, y, w, 20), "Clip mode");
             self.select(Choice::Cut, r(x, y + 24, w, 32), !a.busy);
             self.small(
@@ -747,7 +800,14 @@ impl Scene<'_> {
         if !a.busy {
             self.control(Metadata, switch)
         }
-        self.label(switch, "Embed metadata");
+        self.label(
+            switch,
+            if a.local.is_some() {
+                "Keep metadata"
+            } else {
+                "Embed metadata"
+            },
+        );
         let on = a.advanced.metadata;
         self.c.fill(
             r(switch.right() - 38, y + 5, 38, 22),
@@ -759,20 +819,22 @@ impl Scene<'_> {
             8,
             if on { p.on } else { 0xffffff },
         );
-        y += 46;
-        self.label(r(x, y, w, 21), "Speed limit");
-        self.select(Choice::Rate, r(x, y + 25, w, 32), !a.busy && !a.clipped());
-        y += 70;
-        self.label(r(x, y, w, 21), "Retries");
-        self.select(
-            Choice::Retries,
-            r(x, y + 25, w, 32),
-            !a.busy && !a.clipped(),
-        );
-        self.small(
-            r(x, y + 61, w, 22),
-            "Speed and retries apply to full downloads.",
-        );
+        if a.local.is_none() {
+            y += 46;
+            self.label(r(x, y, w, 21), "Speed limit");
+            self.select(Choice::Rate, r(x, y + 25, w, 32), !a.busy && !a.clipped());
+            y += 70;
+            self.label(r(x, y, w, 21), "Retries");
+            self.select(
+                Choice::Retries,
+                r(x, y + 25, w, 32),
+                !a.busy && !a.clipped(),
+            );
+            self.small(
+                r(x, y + 61, w, 22),
+                "Speed and retries apply to full downloads.",
+            );
+        }
         self.limit = None;
         self.c.reset_clip();
         if self.u.max_scroll > 0 {
@@ -951,7 +1013,19 @@ impl Scene<'_> {
                 },
                 34,
             ),
-            &a.status,
+            if a.local.is_some()
+                && !a.audio
+                && a.media.is_some()
+                && a.advanced.fast_cut
+                && a.clipped()
+                && !a.error
+                && !a.busy
+                && a.saved.is_none()
+            {
+                "Lossless cuts may start at an earlier keyframe."
+            } else {
+                &a.status
+            },
             14,
             false,
             if a.error { p.danger } else { p.sub },
@@ -994,6 +1068,14 @@ impl Scene<'_> {
         }
         let label = if a.busy {
             "Cancel"
+        } else if a.local.is_some() {
+            if a.clipped() {
+                "Save clip"
+            } else if a.audio {
+                "Save audio"
+            } else {
+                "Save video"
+            }
         } else if a.clipped() {
             "Download clip"
         } else if !a.audio {
@@ -1009,7 +1091,13 @@ impl Scene<'_> {
             Download,
             r(b.right() - 157, y, 157, 34),
             label,
-            if a.busy { "\u{e711}" } else { "\u{e896}" },
+            if a.busy {
+                "\u{e711}"
+            } else if a.local.is_some() {
+                "\u{e74e}"
+            } else {
+                "\u{e896}"
+            },
             a.busy || a.media.is_some(),
             true,
         );

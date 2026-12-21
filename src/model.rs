@@ -78,6 +78,7 @@ pub struct App {
     retry_after: u64,
     pub config: PathBuf,
     pub url: String,
+    pub local: Option<PathBuf>,
     pub media: Option<Media>,
     pub status: String,
     pub error: bool,
@@ -116,6 +117,7 @@ impl App {
             update_stop: Arc::default(),
             retry_after: 0,
             url: String::new(),
+            local: None,
             media: None,
             status: IDLE.to_owned(),
             error: false,
@@ -156,6 +158,7 @@ impl App {
         if !self.busy
             && !self.loading
             && !self.playing
+            && self.local.is_none()
             && !self.offer
             && self.updating.is_none()
             && self.settings.updates.due(now)
@@ -336,6 +339,10 @@ impl App {
                     _ => 0,
                 },
             ),
+            Cut if self.local.is_some() => (
+                list(&["Precise · re-encode", "Lossless · keyframes"]),
+                self.advanced.fast_cut as usize,
+            ),
             Cut => (
                 list(&["Precise", "Fast · keyframes"]),
                 self.advanced.fast_cut as usize,
@@ -393,7 +400,7 @@ impl App {
     pub fn options(&self) -> Options {
         let mut advanced = self.advanced.clone();
         advanced.container = self.container();
-        if self.audio || !self.clipped() {
+        if self.audio || (!self.clipped() && self.local.is_none()) {
             advanced.fast_cut = false
         }
         if self.clipped() {
@@ -434,6 +441,7 @@ impl App {
         self.media = None;
         self.saved = None;
         self.url.clear();
+        self.local = None;
         self.height = 0;
         self.from = 0.;
         self.to = 0.;
@@ -452,14 +460,38 @@ impl App {
             return;
         }
         self.clear();
-        self.url = url.clone();
+        self.url = url;
+        self.begin_load();
+    }
+    pub fn open_file(&mut self, path: PathBuf) {
+        if self.busy {
+            return;
+        }
+        self.clear();
+        self.local = Some(path);
+        self.audio = false;
+        self.begin_load();
+    }
+    fn begin_load(&mut self) {
         self.loading = true;
-        self.note("Reading link…", false);
+        let local = self.local.clone();
+        let url = self.url.clone();
+        self.note(
+            if local.is_some() {
+                "Reading video…"
+            } else {
+                "Reading link…"
+            },
+            false,
+        );
         self.stop = Arc::default();
         let stop = self.stop.clone();
         let sink = self.sink.clone();
         thread::spawn(move || {
-            let result = media::inspect(&url, &stop);
+            let result = match local {
+                Some(path) => media::local::inspect(&path, &stop),
+                None => media::inspect(&url, &stop),
+            };
             if !stop.load(Ordering::Relaxed) {
                 sink.send(Event::Loaded(result))
             }
@@ -476,16 +508,26 @@ impl App {
         self.saved = None;
         self.busy = true;
         self.progress = 0.;
-        self.note("Preparing download…", false);
+        let local = self.local.clone();
+        self.note(
+            if local.is_some() {
+                "Preparing export…"
+            } else {
+                "Preparing download…"
+            },
+            false,
+        );
         let opts = self.options();
         let folder = self.settings.folder.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
         let sink = self.sink.clone();
         thread::spawn(move || {
-            let res = media::download(&source, opts, &folder, &stop, |p| {
-                sink.send(Event::Progress(p))
-            });
+            let progress = |p| sink.send(Event::Progress(p));
+            let res = match local {
+                Some(path) => media::local::export(&path, &source, opts, &folder, &stop, progress),
+                None => media::download(&source, opts, &folder, &stop, progress),
+            };
             sink.send(Event::Finished(res))
         });
     }
@@ -495,10 +537,18 @@ impl App {
         self.playing = false;
     }
     pub fn preview(&mut self, play: bool) {
+        self.preview_at(play, 0.);
+    }
+    pub fn preview_at(&mut self, play: bool, still: f64) {
         self.stop_preview();
         let Some(m) = &self.media else { return };
-        let url = if play { &m.preview } else { &m.thumbnail };
-        let Some(url) = url.clone() else { return };
+        let input = if let Some(path) = &self.local {
+            preview::Input::File(path.clone())
+        } else {
+            let url = if play { &m.preview } else { &m.thumbnail };
+            let Some(url) = url.clone() else { return };
+            preview::Input::Url(url)
+        };
         self.player = Arc::default();
         if play && self.position >= self.to - 0.02 {
             self.position = self.from
@@ -506,11 +556,11 @@ impl App {
         self.playing = play;
         preview::start(
             preview::Request {
-                url,
+                input,
                 play,
                 audio: play && !m.silent && !m.preview_muted,
                 audio_only: m.audio_only && play,
-                start: if play { self.position } else { 0. },
+                start: if play { self.position } else { still },
                 end: self.to,
                 id: self.play_id,
             },
@@ -537,7 +587,9 @@ impl App {
                             self.media = Some(m);
                             self.to = self.duration();
                             self.note(
-                                if self.to > 0. {
+                                if self.local.is_some() {
+                                    "Drag the markers to trim. Your original file stays unchanged."
+                                } else if self.to > 0. {
                                     "Drag the handles to trim, or download the full file."
                                 } else {
                                     "Duration unavailable. You can download the full file."
@@ -562,13 +614,25 @@ impl App {
                             );
                             self.saved = Some(p);
                         }
-                        Err(e) if e == "Canceled" => self.note("Download canceled.", false),
+                        Err(e) if e == "Canceled" => self.note(
+                            if self.local.is_some() {
+                                "Export canceled."
+                            } else {
+                                "Download canceled."
+                            },
+                            false,
+                        ),
                         Err(e) => self.note(e, true),
                     }
                 }
                 Event::Progress(p) if self.busy => {
                     self.progress = p;
-                    self.note(format!("Downloading… {p:.0}%"), false);
+                    let action = if self.local.is_some() {
+                        "Saving"
+                    } else {
+                        "Downloading"
+                    };
+                    self.note(format!("{action}… {p:.0}%"), false);
                 }
                 Event::FrameReady => {
                     let Some((id, seq, frame)) = self.sink.frame.lock().unwrap().take() else {
@@ -586,7 +650,14 @@ impl App {
                     self.playing = false;
                     self.position = self.from;
                     if !ok {
-                        self.note("Preview unavailable. You can still download.", true)
+                        self.note(
+                            if self.local.is_some() {
+                                "Preview unavailable. You can still export."
+                            } else {
+                                "Preview unavailable. You can still download."
+                            },
+                            true,
+                        )
                     }
                 }
                 _ => {}

@@ -6,6 +6,9 @@ use crate::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "local_tests.rs"]
+mod local_tests;
+
 fn isolated(dir: &std::path::Path) -> App {
     let config = dir.join("settings.json");
     let mut settings = Preferences::read(&config);
@@ -75,6 +78,7 @@ fn readme_screenshots() {
         preview: Some(app.url.clone()),
         preview_muted: false,
         duration: Some(210.89),
+        frame_interval: None,
         heights: vec![1080, 720, 360],
         audio_only: false,
         silent: false,
@@ -113,7 +117,7 @@ fn check_center(c: &Canvas, ui: &Ui, id: Hit) {
     let bg = green(px(b.x + 8, dpi), px(b.y + 4, dpi));
     let (mut left, mut right) = (c.width, 0);
     let mut rows = [(c.height, 0); 2];
-    let pair = matches!(id, Folder | Paste);
+    let pair = matches!(id, Folder | Paste | OpenFile);
     for x in px(b.x + 4, dpi)..px(b.right() - 4, dpi) {
         let part = usize::from(pair && x >= px(b.x + 32, dpi));
         for y in px(b.y + 4, dpi)..px(b.bottom() - 4, dpi) {
@@ -193,7 +197,7 @@ fn native_themes_window_and_controls() {
         ] {
             let mut c = Canvas::new(px(w, dpi), px(h, dpi), dpi);
             view::render(&mut c, &mut s.ui, &s.app);
-            for id in [Folder, Settings, Paste, Minimize, Maximize, Close] {
+            for id in [Folder, Settings, Paste, OpenFile, Minimize, Maximize, Close] {
                 check_center(&c, &s.ui, id);
             }
             if w == 1024 && dpi == 120 && color == Color::Dark {
@@ -210,6 +214,7 @@ fn native_themes_window_and_controls() {
                 More,
                 ThemeSwitch,
                 Edit(Link),
+                OpenFile,
                 Choose,
                 Select(Choice::Quality),
                 Paste,

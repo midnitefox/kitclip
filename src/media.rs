@@ -22,6 +22,8 @@ pub struct Media {
     pub preview: Option<String>,
     pub preview_muted: bool,
     pub duration: Option<f64>,
+    #[serde(skip)]
+    pub frame_interval: Option<f64>,
     pub heights: Vec<u64>,
     pub audio_only: bool,
     pub silent: bool,
@@ -72,6 +74,7 @@ pub struct Options {
 }
 
 pub use crate::clip::web_url;
+pub mod local;
 
 fn ytdlp() -> Result<Command, String> {
     let mut cmd = command("yt-dlp")?;
@@ -181,6 +184,7 @@ fn describe(url: String, info: &Value) -> Result<Media, String> {
         audio_only,
         silent,
         duration: info["duration"].as_f64().and_then(seconds),
+        frame_interval: None,
     })
 }
 
@@ -242,6 +246,23 @@ pub fn inspect(input: &str, stop: &AtomicBool) -> Result<Media, String> {
         }
     }
     Ok(media)
+}
+
+fn validate_clip(media: &Media, range: Range) -> Result<(), String> {
+    let Range { start, end } = range;
+    let duration = media
+        .duration
+        .ok_or("The duration is unknown. Use the full file instead.")?;
+    if !start.is_finite()
+        || !end.is_finite()
+        || start < 0.
+        || end <= start
+        || end > duration + 0.001
+        || end - start < 0.009
+    {
+        return Err("Select a valid start and end time.".into());
+    }
+    Ok(())
 }
 
 fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), String> {
@@ -323,18 +344,7 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), Stri
         }
     }
     if let Some(Range { start, end }) = opt.clip {
-        let duration = media
-            .duration
-            .ok_or("The duration is unknown. Download the full file instead.")?;
-        if !start.is_finite()
-            || !end.is_finite()
-            || start < 0.
-            || end <= start
-            || end > duration + 0.001
-            || end - start < 0.009
-        {
-            return Err("Select a valid start and end time.".into());
-        }
+        validate_clip(media, Range { start, end })?;
         // YouTube's direct streams can hang on FFmpeg range requests.
         // Prefer its seekable HLS segments at the selected resolution.
         if media.source == "YouTube" {

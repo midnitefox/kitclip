@@ -9,6 +9,11 @@ save location. Drag the two timeline handles to trim, or click the times
 to type them. Reset returns to the full recording. For more controls,
 open Advanced options under Quality. The gear or F1 opens Settings.
 
+For a local video, drop it into Kitclip or use Open file (Ctrl+O).
+Move the markers, preview the selection, then choose Save clip.
+Precise re-encodes for accurate cuts. Lossless copies the original
+streams and can start at an earlier keyframe. Existing files are kept.
+
 The switch beside the gear toggles Light and your chosen dark theme.
 Settings controls daily GitHub checks, automatic installation of verified
 yt-dlp updates, the release channel and rollback. Update and Retry checks

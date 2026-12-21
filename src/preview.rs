@@ -1,4 +1,4 @@
-//! FFmpeg decodes direct HTTP previews. No embedded browser or media server.
+//! FFmpeg decodes direct HTTP previews and explicitly selected local files. No embedded browser or media server.
 //! Keep at most one unpainted video frame and a short bounded audio queue.
 use crate::{
     model::{Event, Notify},
@@ -22,8 +22,12 @@ pub struct Frame {
     pub pixels: Vec<u8>,
     pub at: Option<f64>,
 }
+pub enum Input {
+    Url(String),
+    File(std::path::PathBuf),
+}
 pub struct Request {
-    pub url: String,
+    pub input: Input,
     pub play: bool,
     pub audio: bool,
     pub audio_only: bool,
@@ -133,32 +137,47 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
         "-nostdin",
         "-loglevel",
         "quiet",
-        "-protocol_whitelist",
-        "http,https,tcp,tls",
-        "-rw_timeout",
-        "8000000",
         "-threads",
         "1",
         "-filter_threads",
         "1",
     ]);
-    if req.play {
-        cmd.arg("-re");
-        if req.start > 0. {
-            cmd.args(["-ss", &req.start.to_string()]);
-        }
-        if req.end > req.start {
-            cmd.args(["-t", &(req.end - req.start).to_string()]);
+    match &req.input {
+        Input::File(_) => crate::media::local::input(&mut cmd),
+        Input::Url(_) => {
+            cmd.args([
+                "-protocol_whitelist",
+                "http,https,tcp,tls",
+                "-rw_timeout",
+                "8000000",
+            ]);
         }
     }
-    cmd.arg("-i").arg(&req.url);
+    if req.play {
+        cmd.arg("-re");
+    }
+    if req.start > 0. {
+        cmd.args(["-ss", &req.start.to_string()]);
+    }
+    if req.play && req.end > req.start {
+        cmd.args(["-t", &(req.end - req.start).to_string()]);
+    }
+    cmd.arg("-i");
+    match &req.input {
+        Input::Url(url) => cmd.arg(url),
+        Input::File(path) => cmd.arg(path),
+    };
     if !req.audio_only {
         if !req.play {
             cmd.args(["-frames:v", "1"]);
         }
         cmd.args([
             "-map",
-            "0:v:0",
+            if matches!(&req.input, Input::File(_)) {
+                "0:V:0"
+            } else {
+                "0:v:0"
+            },
             "-an",
             "-vf",
             "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",

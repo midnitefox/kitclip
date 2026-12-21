@@ -25,6 +25,16 @@ Save a video, trim a clip, or download audio from a link. Both apps include yt-d
 
 ## Windows controls
 
+### Local videos in the Windows development build
+
+Drag a video into Kitclip, click **Open file**, or press **Ctrl+O**. The installed Windows copy also appears in Explorer under **Open with → Kitclip** after registration. The portable app can open a video passed as a command-line argument. Local video processing runs offline through the bundled FFmpeg tools.
+
+Drag the markers or edit the times, preview the selection and click **Save clip**. **Precise** re-encodes the selection for accurate cuts. **Lossless** copies compressed video and audio without re-encoding, so the clip can begin at an earlier keyframe. Use **Advanced options** for a custom name or container. The source stays untouched, and duplicate files get numbered automatically.
+
+For a fixed installation, `scripts/Register-OpenWith.ps1 -Executable <path-to-Kitclip.exe>` adds the current user's Explorer entries without changing default players. The portable app makes no registry changes on launch.
+
+### Online media
+
 1. Click **Paste link** or press **Ctrl+V**. Kitclip finds the first web link in shared text and asks yt-dlp to identify the site. Press **Ctrl+L** to edit the link.
 2. Choose Video or Audio, select a quality and check **Save to**.
 3. Keep the full timeline selected for the entire recording. For a clip, drag the two markers or type times in seconds, `mm:ss.xx` or `hh:mm:ss.xx`. **Reset** restores the full range.

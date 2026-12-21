@@ -59,6 +59,8 @@ pub struct Advanced {
     pub name: String,
     pub container: Container,
     pub fast_cut: bool,
+    #[serde(skip)]
+    pub h3: bool,
     pub metadata: bool,
     pub rate: u16,
     pub retries: Option<u8>,
@@ -74,6 +76,7 @@ pub struct Options {
 }
 
 pub use crate::clip::web_url;
+pub mod h3;
 pub mod local;
 
 fn ytdlp() -> Result<Command, String> {
@@ -359,7 +362,11 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), Stri
             "--downloader-args",
             "ffmpeg_i:-rw_timeout 15000000 -timeout 15000000",
             "--downloader-args",
-            "ffmpeg_o:-threads 2",
+            if extra.h3 {
+                "ffmpeg_o:-threads 2 -preset veryfast -crf 12"
+            } else {
+                "ffmpeg_o:-threads 2"
+            },
         ]);
     }
     cmd.args([
@@ -431,7 +438,8 @@ fn filename(media: &Media, options: &Options, extension: &str) -> String {
         .filter(|_| custom.is_empty())
         .map(|r| format!(" [{:.2}-{:.2}]", r.start, r.end))
         .unwrap_or_default();
-    format!("{prefix}{name}{section}")
+    let suffix = if options.advanced.h3 { "_H3" } else { "" };
+    format!("{prefix}{name}{section}{suffix}")
 }
 
 // MoveFileW fails on an existing path, including races with another instance.
@@ -466,6 +474,9 @@ pub fn download(
     mut progress: impl FnMut(f64) + Send,
 ) -> Result<PathBuf, String> {
     let _guard = crate::updater::MEDIA.read().unwrap();
+    if opts.advanced.h3 {
+        h3::check(media, &opts)?;
+    }
     if (opts.clip.is_some()
         || opts.format == Format::Audio
         || opts.advanced.metadata
@@ -486,7 +497,7 @@ pub fn download(
         if let Some(raw) = line.strip_prefix("STEP ")
             && let Ok(n) = raw.trim_end_matches('%').trim().parse::<f64>()
         {
-            progress(n.clamp(0., 100.));
+            progress(n.clamp(0., 100.) * if opts.advanced.h3 { 0.5 } else { 1. });
         } else if let Some(raw) = line.strip_prefix("FILE ") {
             saved = serde_json::from_str::<PathBuf>(raw).ok();
         }
@@ -533,6 +544,13 @@ pub fn download(
     let file = stage.path().join(format!("media.{ext}"));
     if !file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Err("The download was empty. Try another quality or time range.".into());
+    }
+    if opts.advanced.h3 {
+        // yt-dlp has already sought to the requested time. Encode only the
+        // temporary download, and retain the original range in the name.
+        return h3::export(&file, 0., media, &opts, folder, stop, |n| {
+            progress(50. + n * 0.5)
+        });
     }
     move_unique(&file, folder, &filename(media, &opts, &ext), &ext)
 }

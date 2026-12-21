@@ -33,6 +33,7 @@ pub enum Hit {
     Clear,
     Paste,
     OpenFile,
+    H3,
     Play,
     Video,
     Audio,
@@ -641,13 +642,56 @@ impl Scene<'_> {
         self.c
             .icon(r(b.right() - 27, b.y, 23, b.h), "\u{e70d}", 11, p.sub);
     }
+    fn h3_profile(&mut self, b: Rect) {
+        let a = self.a;
+        let p = self.p;
+        let row = ((b.h - 103) / 4).clamp(24, 42);
+        let y = b.y + 34;
+        let audio = if a.media.as_ref().is_some_and(|m| m.silent) {
+            "No audio"
+        } else {
+            "AAC · 32 kHz stereo"
+        };
+        for (i, (name, value)) in [
+            ("Target", "MiniMax H3"),
+            ("Video", "H.264 · MP4"),
+            ("Output", "24 fps · 720p max"),
+            ("Audio", audio),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let top = y + i as i32 * row;
+            self.small(r(b.x, top, 78, row), name);
+            self.c.text(
+                r(b.x + 80, top, b.w - 80, row),
+                value,
+                14,
+                false,
+                p.fg,
+                RIGHT,
+            );
+            self.c.fill(r(b.x, top + row - 1, b.w, 1), 0, p.line);
+        }
+        let name_y = y + 4 * row + 7;
+        self.label(r(b.x, name_y, b.w, 20), "File name");
+        self.field(
+            Name,
+            r(b.x, name_y + 24, b.w, 32),
+            &a.advanced.name,
+            "Media title + range + _H3.mp4",
+            !a.busy,
+        );
+    }
     fn basic(&mut self, b: Rect) {
         let a = self.a;
         let p = self.p;
         let g = ((b.h - 197) / 3).clamp(4, 26);
         self.c.heading(
-            r(b.x, b.y, b.w, 24),
-            if a.local.is_some() {
+            r(b.x, b.y, b.w - 70, 24),
+            if a.h3() {
+                "Character swap"
+            } else if a.local.is_some() {
                 "Save options"
             } else {
                 "Download options"
@@ -655,6 +699,18 @@ impl Scene<'_> {
             16,
             p.fg,
         );
+        self.button(
+            H3,
+            r(b.right() - 62, b.y - 2, 62, 28),
+            "H3",
+            if a.h3() { "\u{e73e}" } else { "" },
+            !a.busy && !a.loading && a.media.is_some(),
+            a.h3(),
+        );
+        if a.h3() {
+            self.h3_profile(b);
+            return;
+        }
         let y = b.y + 24 + g;
         self.label(r(b.x, y, b.w, 20), "Format");
         let w = (b.w - 12) / 2;
@@ -977,7 +1033,13 @@ impl Scene<'_> {
         self.field(End, r(b.right() - 128, y, 110, 32), &time(a.to), "", active);
         self.c.text(
             r(b.cx() - 110, y, 220, 32),
-            &if a.clipped() {
+            &if a.h3() {
+                format!(
+                    "{}  ·  {} frames",
+                    time(a.to - a.from),
+                    crate::media::h3::frames(a.to - a.from)
+                )
+            } else if a.clipped() {
                 format!("{} selected", time(a.to - a.from))
             } else {
                 "Full length".into()
@@ -1013,7 +1075,8 @@ impl Scene<'_> {
                 },
                 34,
             ),
-            if a.local.is_some()
+            if !a.h3()
+                && a.local.is_some()
                 && !a.audio
                 && a.media.is_some()
                 && a.advanced.fast_cut
@@ -1068,6 +1131,8 @@ impl Scene<'_> {
         }
         let label = if a.busy {
             "Cancel"
+        } else if a.h3() {
+            "Save H3 clip"
         } else if a.local.is_some() {
             if a.clipped() {
                 "Save clip"

@@ -67,7 +67,14 @@ impl Notify {
         }
     }
 }
+struct BeforeH3 {
+    range: Range,
+    audio: bool,
+    name: String,
+}
+
 pub struct App {
+    before_h3: Option<BeforeH3>,
     pub settings: Settings,
     pub updating: Option<Request>,
     pub update_note: String,
@@ -116,6 +123,7 @@ impl App {
             offer: false,
             update_stop: Arc::default(),
             retry_after: 0,
+            before_h3: None,
             url: String::new(),
             local: None,
             media: None,
@@ -263,12 +271,78 @@ impl App {
     pub fn clipped(&self) -> bool {
         self.duration() > 0. && (self.from > 0. || self.to < self.duration())
     }
+    pub fn h3(&self) -> bool {
+        self.before_h3.is_some()
+    }
+
+    pub fn toggle_h3(&mut self) {
+        if self.busy || self.loading {
+            return;
+        }
+        if let Some(previous) = self.before_h3.take() {
+            self.audio = previous.audio;
+            self.advanced.name = previous.name;
+            self.from = previous.range.start;
+            self.to = previous.range.end;
+            self.note("Original clip and export settings restored.", false);
+        } else {
+            if !self
+                .media
+                .as_ref()
+                .is_some_and(|m| !m.audio_only && m.duration.is_some())
+            {
+                self.note("Open a video with a known duration to use H3.", true);
+                return;
+            }
+            let length = (self.to - self.from).clamp(
+                media::h3::MIN as f64 / media::h3::FPS,
+                media::h3::MAX as f64 / media::h3::FPS,
+            );
+            let Some(range) =
+                media::h3::snap(self.duration(), false, self.from + length, self.from)
+            else {
+                self.note(
+                    "H3 needs at least 56 frames at 24 fps (about 2.33 s).",
+                    true,
+                );
+                return;
+            };
+            self.before_h3 = Some(BeforeH3 {
+                range: Range {
+                    start: self.from,
+                    end: self.to,
+                },
+                audio: self.audio,
+                name: self.advanced.name.clone(),
+            });
+            self.audio = false;
+            self.from = range.start;
+            self.to = range.end;
+            self.note(
+                "H3 is on. The markers snap to compatible clip lengths.",
+                false,
+            );
+        }
+        self.stop_preview();
+        self.position = self.from;
+        self.saved = None;
+        if self.local.is_some() {
+            self.preview_at(false, self.from);
+        }
+    }
     pub fn set_range(&mut self, first: bool, t: f64) {
         let max = self.duration();
         if max < 0.01 || self.busy {
             return;
         }
-        if first {
+        if self.h3() {
+            let other = if first { self.to } else { self.from };
+            let Some(r) = media::h3::snap(max, first, t, other) else {
+                return;
+            };
+            self.from = r.start;
+            self.to = r.end;
+        } else if first {
             self.from = crate::clip::marker(true, t, self.to, max);
         } else {
             self.to = crate::clip::marker(false, t, self.from, max);
@@ -398,6 +472,21 @@ impl App {
         }
     }
     pub fn options(&self) -> Options {
+        if self.h3() {
+            return Options {
+                format: Format::Video,
+                quality: 0,
+                clip: Some(Range {
+                    start: self.from,
+                    end: self.to,
+                }),
+                advanced: Advanced {
+                    h3: true,
+                    name: self.advanced.name.clone(),
+                    ..Advanced::default()
+                },
+            };
+        }
         let mut advanced = self.advanced.clone();
         advanced.container = self.container();
         if self.audio || (!self.clipped() && self.local.is_none()) {
@@ -442,6 +531,9 @@ impl App {
         self.saved = None;
         self.url.clear();
         self.local = None;
+        if let Some(previous) = self.before_h3.take() {
+            self.audio = previous.audio;
+        }
         self.height = 0;
         self.from = 0.;
         self.to = 0.;
@@ -627,7 +719,9 @@ impl App {
                 }
                 Event::Progress(p) if self.busy => {
                     self.progress = p;
-                    let action = if self.local.is_some() {
+                    let action = if self.h3() {
+                        "Preparing H3 video"
+                    } else if self.local.is_some() {
                         "Saving"
                     } else {
                         "Downloading"

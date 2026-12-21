@@ -504,6 +504,11 @@ impl State {
                     a.inspect(&a.url.clone())
                 }
             }
+            H3 if !a.busy => {
+                self.still = None;
+                self.ui.menu = None;
+                a.toggle_h3();
+            }
             Video | Audio if !a.busy => a.audio = id == Audio,
             Select(kind) => self.ui.menu = Some((kind, a.choices(kind).1)),
             Item(i) => {
@@ -518,6 +523,11 @@ impl State {
             Choose if !a.busy => unsafe {
                 PostMessageW(self.hwnd, PICK, 0, 0);
             },
+            Reset if !a.busy && a.h3() => {
+                let length = crate::media::h3::MAX as f64 / crate::media::h3::FPS;
+                a.set_range(false, length.min(a.duration()));
+                self.range(true, 0.);
+            }
             Reset if !a.busy => {
                 a.set_range(false, a.duration());
                 self.range(true, 0.);
@@ -701,7 +711,17 @@ impl State {
                 {
                     let first = focus == Handle(true);
                     let current = if first { self.app.from } else { self.app.to };
-                    let step = if shift { 1. } else { 0.01 };
+                    let step = if self.app.h3() {
+                        if shift {
+                            crate::media::h3::STEP * 5.
+                        } else {
+                            crate::media::h3::STEP
+                        }
+                    } else if shift {
+                        1.
+                    } else {
+                        0.01
+                    };
                     self.range(
                         first,
                         match key {

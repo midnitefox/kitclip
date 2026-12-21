@@ -182,7 +182,7 @@ fn offline_local_exports() {
     );
 }
 
-fn wait_until(win: &Window, done: impl Fn(&App) -> bool) {
+pub(super) fn wait_until(win: &Window, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     loop {
         assert!(

@@ -33,6 +33,39 @@ fn extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+pub(super) fn probe(path: &Path, stop: &AtomicBool) -> Result<Value, String> {
+    let mut cmd = command("ffprobe")?;
+    cmd.args(["-v", "error"]);
+    input(&mut cmd);
+    cmd.args(["-show_entries",concat!("format=duration:stream=codec_type,width,height,duration,codec_name,",
+        "avg_frame_rate,r_frame_rate,nb_frames,pix_fmt,sample_aspect_ratio,sample_rate,channels",
+        ":stream_disposition=attached_pic:stream_side_data=rotation"),
+        "-of","json","-i"]).arg(path);
+    let mut data = String::new();
+    run(&mut cmd, stop, Some(Duration::from_secs(20)), |s| {
+        data.push_str(s)
+    })
+    .map_err(|e| {
+        if e == "Canceled" {
+            e
+        } else {
+            "Couldn’t read this video. The file may be damaged or unsupported.".into()
+        }
+    })?;
+    serde_json::from_str(&data).map_err(|_| "Couldn’t read video information.".into())
+}
+
+pub(super) fn video_stream(info: &Value) -> Result<&Value, String> {
+    info["streams"]
+        .as_array()
+        .and_then(|streams| {
+            streams
+                .iter()
+                .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
+        })
+        .ok_or_else(|| "This file has no video track.".into())
+}
+
 pub fn inspect(path: &Path, stop: &AtomicBool) -> Result<Media, String> {
     let ext = extension(path);
     if !VIDEO_TYPES.contains(&ext.as_str()) {
@@ -41,23 +74,9 @@ pub fn inspect(path: &Path, stop: &AtomicBool) -> Result<Media, String> {
     if !path.is_absolute() || !path.is_file() {
         return Err("Can’t find that video. Check its location and try again.".into());
     }
-    let mut cmd = command("ffprobe")?;
-    cmd.args(["-v", "error"]);
-    input(&mut cmd);
-    cmd.args(["-show_entries", "format=duration:stream=codec_type,width,height,duration,codec_name,avg_frame_rate:stream_disposition=attached_pic",
-              "-of", "json", "-i"]).arg(path);
-    let mut data = String::new();
-    run(&mut cmd, stop, Some(Duration::from_secs(20)), |s| {
-        data.push_str(s)
-    })
-    .map_err(|_| "Couldn’t read this video. The file may be damaged or unsupported.")?;
-    let info: Value =
-        serde_json::from_str(&data).map_err(|_| "Couldn’t read video information.")?;
+    let info = probe(path, stop)?;
     let streams = info["streams"].as_array().ok_or("No media tracks found.")?;
-    let video = streams
-        .iter()
-        .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
-        .ok_or("This file has no video track.")?;
+    let video = video_stream(&info)?;
     let duration = |v: &Value| v.as_str()?.parse::<f64>().ok().and_then(seconds);
     let length = duration(&video["duration"])
         .or_else(|| duration(&info["format"]["duration"]))
@@ -107,6 +126,17 @@ pub fn export(
 ) -> Result<PathBuf, String> {
     if !path.is_file() {
         return Err("The original video is no longer available.".into());
+    }
+    if opts.advanced.h3 {
+        return super::h3::export(
+            path,
+            opts.clip.map_or(0., |r| r.start),
+            media,
+            &opts,
+            folder,
+            stop,
+            progress,
+        );
     }
     if let Some(range) = opts.clip {
         validate_clip(media, range)?;

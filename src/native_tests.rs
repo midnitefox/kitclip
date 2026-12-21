@@ -6,6 +6,8 @@ use crate::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "h3_tests.rs"]
+mod h3_tests;
 #[path = "local_tests.rs"]
 mod local_tests;
 

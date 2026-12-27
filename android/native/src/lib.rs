@@ -59,6 +59,73 @@ pub extern "system" fn Java_io_github_midnitefox_kitclip_Core_marker(
     clip::marker(first != 0, requested, other, duration)
 }
 
+#[derive(Clone, Copy)]
+struct Range {
+    start: f64,
+    end: f64,
+}
+#[path = "../../../src/h3_rules.rs"]
+#[allow(dead_code)]
+mod h3;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_midnitefox_kitclip_Core_snap(
+    env: JNIEnv,
+    _: JClass,
+    total: jdouble,
+    first: jboolean,
+    at: jdouble,
+    other: jdouble,
+    preset: i32,
+) -> jni::sys::jdoubleArray {
+    let result = if let Some(&lock) = preset
+        .checked_sub(5)
+        .and_then(|i| h3::Length::ALL.get(i as usize))
+    {
+        if !lock.fits(total) || !at.is_finite() {
+            return std::ptr::null_mut();
+        }
+        Some(lock.positioned(total, if first != 0 { at } else { at - lock.seconds() }))
+    } else {
+        h3::snap(total, first != 0, at, other)
+    };
+    let Some(r) = result else {
+        return std::ptr::null_mut();
+    };
+    let Ok(a) = env.new_double_array(2) else {
+        return std::ptr::null_mut();
+    };
+    if env
+        .set_double_array_region(&a, 0, &[r.start, r.end])
+        .is_err()
+    {
+        return std::ptr::null_mut();
+    }
+    a.into_raw()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_midnitefox_kitclip_Core_fit(
+    env: JNIEnv,
+    _: JClass,
+    w: jdouble,
+    h: jdouble,
+) -> jni::sys::jintArray {
+    if !w.is_finite() || !h.is_finite() || w < 2. || h < 2. {
+        return std::ptr::null_mut();
+    }
+    let Ok(a) = env.new_int_array(4) else {
+        return std::ptr::null_mut();
+    };
+    if env
+        .set_int_array_region(&a, 0, &h3::fit(w, h).map(|v| v as i32))
+        .is_err()
+    {
+        return std::ptr::null_mut();
+    }
+    a.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::clip::*;

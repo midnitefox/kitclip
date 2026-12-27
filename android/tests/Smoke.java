@@ -163,6 +163,10 @@ public final class Smoke extends Instrumentation {
             }finally{editing.setBoolean(app,false);}
             Timeline t=view.findViewWithTag("timeline");
             t.reset(210.89);t.move(false,125);t.move(true,35);
+            Bitmap still=BitmapFactory.decodeFile(new File(app.getFilesDir(),"demo.png").getPath());
+            require(still!=null,"Missing README demo");
+            t.preview.close();t.preview.poster=still;
+            java.util.Arrays.fill(t.preview.tiles,still);
             java.lang.reflect.Method refresh=Main.class.getDeclaredMethod("refresh");
             refresh.setAccessible(true);refresh.invoke(app);
         }catch(Exception e){throw new AssertionError(e);}
@@ -180,6 +184,18 @@ public final class Smoke extends Instrumentation {
             runOnMainSync(()->ready[0]=find(view,"Download video")!=null);
         }
         require(ready[0],"shared link did not load");
+        final boolean[] filled={false};
+        for(int i=0;i<300&&!filled[0];i++){
+            Thread.sleep(150);
+            runOnMainSync(()->{
+                Timeline timeline=view.findViewWithTag("timeline");
+                if(timeline.preview==null)return;
+                int count=0;for(Bitmap image:timeline.preview.tiles)if(image!=null)count++;
+                filled[0]=count==12;
+            });
+        }
+        require(filled[0],"timeline incomplete");
+        report.putString("preview","12 frames");
         runOnMainSync(()->{
             Timeline t=view.findViewWithTag("timeline");
             float edge=16*t.getResources().getDisplayMetrics().density;
@@ -220,6 +236,7 @@ public final class Smoke extends Instrumentation {
             bmp.recycle();
         }
         if(sample){runOnMainSync(activity::finish);return;}
+        checkH3Controls(view);
         switchTheme(view,true,true);
         switchTheme(view,false,true);
         switchTheme(view,true,false);
@@ -252,6 +269,84 @@ public final class Smoke extends Instrumentation {
         runOnMainSync(activity::finish);
     }
 
+    private void checkH3Controls(View root){
+        runOnMainSync(()->{
+            Timeline t=root.findViewWithTag("timeline");
+            double before=t.start,after=t.end;
+            find(root,"H3").performClick();
+            require(t.h3,"H3 unavailable");
+            for(int i=0;i<4;i++){
+                find(root,(5+i)+"s").performClick();
+                int frames=new int[]{124,141,175,192}[i];
+                require(t.locked==5+i&&Math.round((t.end-t.start)*24)==frames,"lock duration");
+                find(root,(90*i)+"°").performClick();
+                require(t.rotation==90*i,"rotation");
+                long now=android.os.SystemClock.uptimeMillis();
+                for(int a:new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}){
+                    float pos=a==MotionEvent.ACTION_DOWN?t.getWidth()/2f:t.getWidth()-1;
+                    MotionEvent e=MotionEvent.obtain(now,now+15,a,pos,t.getHeight()/2f,0);
+                    t.dispatchTouchEvent(e);e.recycle();
+                }
+                require(Math.abs(t.end-t.duration)<.0001&&Math.round((t.end-t.start)*24)==frames,"whole bar dragging");
+            }
+            find(root,"H3").performClick();
+            require(!t.h3&&t.locked==0&&t.start==before&&t.end==after,"restore selection");
+            find(root,"Transcript\nTXT").performClick();
+            require(find(root,"Save transcript")!=null,"transcript action");
+            find(root,"Audio\nMP3").performClick();
+            find(root,"Remove vocals").performClick();
+            require(find(root,"Save instrumental")!=null,"music action");
+            find(root,"Video\nMP4").performClick();
+        });
+        report.putString("controls","4 lengths, 4 rotations, locked dragging, restore, text and music");
+    }
+    private void features(Engine e,String url)throws Exception{
+        Context app=getTargetContext();
+        File dir=Files.createTempDirectory(app.getCacheDir().toPath(),"features-").toFile();
+        Engine.Info remote=e.inspect(url);
+        Uri sample=e.save(remote,new Engine.Job());
+        try{
+            Engine.Info local=e.importFile(sample,dir);
+            require(local.duration>20.9&&local.audio&&local.video,"local file");
+            for(int i=0;i<4;i++){
+                Engine.Job j=new Engine.Job();j.h3=true;j.rotation=i*90;
+                double[] v=Core.snap(local.duration,true,1,local.duration,i+5);j.start=v[0];j.end=v[1];
+                File result=e.render(local,dir,j);
+                Files.copy(result.toPath(),new File(app.getFilesDir(),"h3-"+i+".mp4").toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            for(String ext:new String[]{"flac","wav","mkv"}){
+                Engine.Job j=new Engine.Job();j.container=ext;j.audio=!ext.equals("mkv");j.start=1;j.end=3;j.fast=!j.audio;
+                require(e.render(local,dir,j).length()>1000,"local "+ext);
+            }
+            require(Main.links(url+" "+url+"?id=2 "+url).size()==2,"batch recognition");
+            java.util.List<String> list=e.expand(url.replace("/fixture.mp4","/playlist"));
+            require(list.size()==2,"playlist expansion");
+            for(String item:list){
+                Engine.Info m=e.inspect(item);require(m.bytes>0,"batch size");
+                Uri output=e.save(m,new Engine.Job());
+                app.getContentResolver().delete(output,null,null);
+            }
+            report.putString("parity","Local files, H3 x4, MKV, WAV, FLAC, link list, playlist x2");
+        }finally{
+            app.getContentResolver().delete(sample,null,null);Engine.clean(dir);
+        }
+    }
+    private void audioTools(Engine e)throws Exception{
+        File base=getTargetContext().getFilesDir();
+        File dir=Files.createTempDirectory(e.app.getCacheDir().toPath(),"tools-").toFile();
+        try{
+            e.prepare();
+            for(boolean speech:new boolean[]{true,false}){
+                Engine.Job job=new Engine.Job();job.text=speech;job.instrumental=!speech;
+                File result=AudioTools.create(e,new File(base,"speech.wav"),dir,job,0,5.3);
+                if(speech){
+                    String words=new String(Files.readAllBytes(result.toPath()),"UTF-8").toLowerCase(java.util.Locale.ROOT);
+                    require(words.contains("fox")&&words.contains("forest"),"speech recognition");
+                }else require(result.length()>20000,"instrumental audio");
+                report.putString(speech?"Transcript":"Instrumental",result.length()+" bytes");
+            }
+        }finally{Engine.clean(dir);}
+    }
     private void testUpdate(Main activity,View view) throws Exception {
         String json="[{'tag_name':'v2','draft':false,'prerelease':false,'assets':["+
                 "{'state':'uploaded','name':'Kitclip-Android-arm64-v8a-3.apk'}]}]";
@@ -273,7 +368,7 @@ public final class Smoke extends Instrumentation {
         require(Updates.take(activity)==null,"expired retry");
         runOnMainSync(()->{
             activity.releaseCheck=()->"";
-            activity.showFailure(new Engine.Failure("This post requires sign-in."));
+            activity.showFailure(new Engine.Failure("This site requires sign-in or verification. Try a public link."));
             require(find(view,"Update and Retry")==null,"login offered an update");
             activity.showFailure(new Engine.Failure(Engine.EXTRACTOR));
         });
@@ -301,7 +396,7 @@ public final class Smoke extends Instrumentation {
     @Override public void onStart(){
         Context app=getTargetContext();
         boolean live="youtube".equals(scenario);
-        String url=live?"https://www.youtube.com/watch?v=aqz-KE-bpKQ":"http://127.0.0.1:8769/fixture.mp4";
+        String url=live?"https://www.youtube.com/watch?v=GHenFGnixzU":"http://127.0.0.1:8769/fixture.mp4";
         try {
             require("01:02:03.45".equals(Core.time(Core.parse("01:02:03.45"))),"time");
             require(Core.marker(true,7,6,21)==5.99,"crossing");
@@ -312,6 +407,7 @@ public final class Smoke extends Instrumentation {
                     if(!live && !msg.isEmpty())diagnostic=msg.substring(0,Math.min(200,msg.length()));
                     if(live && msg.contains("ffmpeg exited"))diagnostic+=" ffmpeg code "+msg.replaceAll("[^0-9-]","");
                     if(live)for(String term:new String[]{"cannot allocate","Cannot load","could not find","unknown","missing",
+                            "sign in","not a bot","cookies","age-restricted","authentication","private video",
                             "invalid","failed","connection","I/O error","refused","Unable","unsupported","error","no such","network","bad request",
                             "not found","resolve","segmentation","blocked","resource","No space","broken pipe","unrecognized",
                             "could not","404 Not Found","Input/output","end of file","first segment","TLS","encoder","header","option","unavailable","couldn't","cannot","is not set","403","HTTP Error","404","429","timeout",
@@ -325,12 +421,15 @@ public final class Smoke extends Instrumentation {
                             diagnostic+=" "+term;
                 }
             });
+            if("features".equals(scenario)){features(engine,url);finish(Activity.RESULT_OK,report);return;}
+            if("tools".equals(scenario)){audioTools(engine);finish(Activity.RESULT_OK,report);return;}
             if("ui".equals(scenario) || "readme".equals(scenario)){
                 screen(url);
                 report.putString("ui","shared URL, touch targets, drag, themes, options and reset");
                 finish(Activity.RESULT_OK,report);
                 return;
             }
+            if(live)engine.prime();
             Engine.Info media=engine.inspect(url);
             report.putString("source",media.duration+" seconds, "+media.heights.length+" choices");
             if(!live)require(Math.abs(media.duration-21)<0.15,"duration");
@@ -338,7 +437,8 @@ public final class Smoke extends Instrumentation {
                 String size=java.util.Arrays.asList(media.heights).contains("360p")?"360p":"Best available";
                 File work=Files.createTempDirectory(app.getCacheDir().toPath(),"live").toFile();
                 try {
-                    File saved=engine.export(work,url,false,size,10,13,true);
+                    Engine.Job j=new Engine.Job();j.start=10;j.end=13;j.quality=size;
+                    File saved=engine.render(media,work,j);
                     android.media.MediaMetadataRetriever probe=new android.media.MediaMetadataRetriever();
                     try{
                         probe.setDataSource(saved.getAbsolutePath());

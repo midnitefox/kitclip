@@ -1,10 +1,16 @@
 # Kitclip for Android
 
-[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.1/Kitclip-Android-arm64-v8a-3.apk) · [Third-party notices and sources](NOTICES.md)
+[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2/Kitclip-Android-arm64-v8a-4.apk) · [Third-party notices and sources](NOTICES.md)
 
-Kitclip runs locally on the phone. It accepts shared text or a pasted link, inspects one recording, and saves an MP4 or MP3 through Android's Downloads collection. Use the handles or tap the times to trim. Tap the theme switch or slide its button. The button shows the current mode. The smaller outline at the other end shows the available mode. Use Settings to choose Dark or Catppuccin Mocha for the moon side. The clipboard icon pastes a link. Advanced options lets you name the file and switch between precise and fast cuts for video clips.
+Use the folder button to open a recording, share a video from another app, or paste one or more web links. Tap the preview to play the selection. Drag the handles to see the marked frame or tap a time to enter it. **Most replayed** appears when the source supplies a replay graph. For a playlist, review estimated sizes and choose **Download all**. Finished files remain if the queue is canceled.
 
-The shared Rust rules in `src/clip.rs` drive link recognition, timestamps and marker constraints on both platforms. The Android SDK provides the activity, text editing, drawing, share intents and file access. Java calls Rust through JNI. There is no WebView. The media processes are packaged in the APK and need no companion app.
+- **Video** exports MP4 or MKV. **H3** targets up to 720p at 24 fps. Rotate by quarter turns or lock a rounded 5s, 6s, 7s or 8s preset and drag the whole range. The four actual lengths are 124, 141, 175 and 192 frames.
+- **Audio** supports MP3, WAV and FLAC. **Remove vocals** creates an instrumental MP3. **Transcript** saves a text file. The first use downloads a verified Spleeter (36 MB) or Whisper Tiny (117 MB) model. Processing stays on the phone.
+- **Advanced options** includes file naming, format, cut mode, metadata and transfer controls. **Save to** defaults to **Downloads/Kitclip**. Use the system picker to select another writable folder.
+
+A local recording is copied to private temporary storage for editing. For online previews the app can fetch storyboards or a temporary stream of up to 40 MiB. Changing sources or closing the app releases these files. QuickJS and the downloader are bundled. No clipboard read occurs until you paste.
+
+The shared Rust rules in `src/clip.rs` and `src/h3_rules.rs` drive link recognition, timestamps and marker constraints on both platforms. The Android SDK provides the activity, text editing, drawing, share intents and file access. Java calls Rust through JNI. There is no WebView. The media processes are packaged in the APK and need no companion app.
 
 ## Build on Windows
 
@@ -12,7 +18,7 @@ Use JDK 17, Android SDK platform 36 and build tools 36.0.0, NDK r30, Python 3.12
 
 From the repository root, run `python -B android/build.py`. The resulting `target/android/Kitclip-arm64-v8a-dev.apk` targets 64-bit ARM on Android 10 or later. Each APK has just one architecture. Signing uses a disposable development key under the ignored target directory. Never use that identity for distribution.
 
-The build verifies pinned downloads of [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) and [the Android Python, QuickJS and FFmpeg packages](https://github.com/yausername/youtubedl-android/releases/tag/0.18.1). Only the native tools and their runtime files are taken from the Android archives. A first inspection unpacks libraries into app-private storage. Updates require a rebuilt APK.
+The build verifies pinned [sherpa-onnx Android tools](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.7), [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) and [the Android Python, QuickJS and FFmpeg packages](https://github.com/yausername/youtubedl-android/releases/tag/0.18.1). Only the native tools and their runtime files are taken from the Android archives. A first inspection unpacks libraries into app-private storage. Updates require a rebuilt APK.
 
 For a public build, pass `--release-alias` followed by the existing signing certificate alias in the Windows personal certificate store. This mode signs via Windows-MY and cannot be combined with `--test`. Future upgrades must use the same signing identity. The development build has a different signature and cannot be upgraded in place to the public preview.
 
@@ -33,10 +39,12 @@ Build `python -B android/build.py --abi x86_64 --test` for an isolated Android S
 - `python -B android/check.py` installs the test APK and serves generated media over a temporary loopback connection. The test exports the full video, a precise clip and an MP3 through MediaStore, checks tracks and times, exercises the share intent and moves the timeline handles. Test content is removed from the public Downloads collection. Rendered screens and sample exports stay under `target/android`.
 - `python -B android/check.py readme` renders the same sample clip as the Windows README in all three themes.
 - `python -B android/check.py ui` checks the link, timeline, theme controls and retry button with the generated sample.
-- `python -B android/check.py youtube` contacts YouTube to test a short section of the Blender Foundation film Big Buck Bunny. It does not import cookies.
+- `python -B android/check.py features` verifies local import, rotation, all four H3 lengths, playlist expansion and extra audio and video formats.
+- `python -B android/check.py tools` downloads the models on first use. Supply a five-second synthetic English voice recording with the words “fox” and “forest” at `target/android/speech.wav` to check transcription and instrumental export.
+- `python -B android/check.py youtube` contacts YouTube to test a short section of NASA’s recording of the sounds of Mars. It does not import cookies.
 
 ## Current limits
 
-This preview runs in the foreground. Keep the app open until saving finishes. In-app playback, notifications, persistent background transfers, custom output folders and the full Windows advanced panel are pending. The storage needed for a clip depends on the source and temporary conversion files. An export can download more than the requested section.
+This preview runs in the foreground. Keep the app open until saving finishes. A batch stays in memory while the app is open. Playback and previews depend on the streams and codecs available on the device. The storage needed for a clip depends on the source and temporary conversion files. An export can download more than the requested section.
 
 Tests used an Android emulator. A physical ARM64 phone still needs verification. Some bundled libraries use 4 KB alignment, which may affect phones using 16 KB memory pages.

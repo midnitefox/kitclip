@@ -1,5 +1,7 @@
 """Run on the isolated Kitclip test emulator. No physical device is selected."""
 import argparse
+import base64
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -22,7 +24,17 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path != '/fixture.mp4':
+        if self.path == '/playlist':
+            data=('<rss version="2.0"><channel><title>Patterns</title>'+''.join(
+                f'<item><title>Clip {i}</title><enclosure url="http://127.0.0.1:8769/fixture.mp4?id={i}" type="video/mp4" length="{VIDEO.stat().st_size}"/></item>'
+                for i in [1,2])+'</channel></rss>').encode()
+            self.send_response(200)
+            self.send_header('Content-Type','application/rss+xml')
+            self.send_header('Content-Length',str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path.split('?')[0] != '/fixture.mp4':
             self.send_error(404)
             return
         size = VIDEO.stat().st_size
@@ -65,6 +77,15 @@ def pull(name):
     return path
 
 
+def stage_fixture(path, name):
+    data=path.read_bytes()
+    subprocess.run(ADB+['shell','-T',f"run-as {APP} sh -c 'mkdir -p files && base64 -d > files/{name}'"],
+                   input=base64.b64encode(data)+b'\n',check=True)
+    actual=subprocess.check_output(ADB+['shell','run-as',APP,'sha256sum','files/'+name]).split()[0]
+    if actual.decode()!=hashlib.sha256(data).hexdigest():
+        raise RuntimeError('Emulator fixture changed during transfer')
+
+
 def check(scenario):
     if subprocess.check_output(ADB+['emu','avd','name']).splitlines()[0] != b'kitclip36':
         raise RuntimeError('Select the isolated kitclip36 emulator on port 5582.')
@@ -77,19 +98,34 @@ def check(scenario):
     if not apk.exists():
         raise RuntimeError('Build the x86_64 --test APK first.')
     subprocess.run(ADB+['install','--no-incremental','-r',apk],check=True,timeout=90)
+    if scenario=='readme':
+        stage_fixture(BUILD.parent/'sample.png','demo.png')
+    if scenario=='tools':
+        speech=BUILD/'speech.wav'
+        if not speech.is_file():
+            raise RuntimeError('Provide the synthetic speech fixture described in android/README.md')
+        stage_fixture(speech,'speech.wav')
     with ThreadingHTTPServer(('127.0.0.1',8769),Fixture) as server:
         Thread(target=server.serve_forever,daemon=True).start()
         subprocess.run(ADB+['reverse',PORT,PORT],check=True)
         try:
             result=subprocess.check_output(ADB+['shell','am','instrument','-w','-e','scenario',scenario,
-                                                APP+'/.Smoke'],timeout=210).decode(errors='replace')
+                                                APP+'/.Smoke'],timeout=600 if scenario=='tools' else 300).decode(errors='replace')
             print(result[:800])
             if 'INSTRUMENTATION_CODE: -1' not in result:
                 raise RuntimeError('Android self-test failed')
         finally:
             subprocess.run(ADB+['reverse','--remove',PORT],check=True)
             server.shutdown()
-    if scenario!='youtube':
+    if scenario=='features':
+        for i,frames in enumerate((124,141,175,192)):
+            probe=json.loads(subprocess.check_output([BIN/'ffprobe.exe','-v','error','-count_frames','-show_streams','-of','json',pull(f'h3-{i}.mp4')]))
+            video,audio=probe['streams']
+            if (int(video['nb_read_frames'])!=frames or video['avg_frame_rate']!='24/1' or audio['sample_rate']!='32000'
+                    or (video['width']>video['height'])!=(i%2==0)):
+                raise RuntimeError('H3 dimensions, timing or audio mismatch')
+            print(i*90,video['width'],video['height'],frames,'frames')
+    if scenario in ('full','ui','readme'):
         for name in ('Dark','Light','Mocha'):
             pull(name+'.png')
     if scenario=='full':
@@ -108,5 +144,5 @@ def check(scenario):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube','readme'],default='full')
+    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube','readme','features','tools'],default='full')
     check(parser.parse_args().scenario)

@@ -92,6 +92,10 @@ fn readme_screenshots() {
         h: 360,
         at: None,
     });
+    // The README demo is a still image used as a video fixture.
+    for tile in &mut app.tiles {
+        *tile = app.frame.clone();
+    }
     app.set_range(false, 125.);
     app.set_range(true, 35.);
     let mut ui = Ui::default();

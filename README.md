@@ -1,8 +1,8 @@
 # Kitclip
 
-Save a video, trim a clip, or download audio from a link. Both apps include yt-dlp and FFmpeg.
+Trim a recording, save a playlist, export audio or make a transcript from a link or local video. Both apps include yt-dlp and FFmpeg.
 
-**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.1/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.1/Kitclip-Android-arm64-v8a-3.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.1)
+**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2/Kitclip-Android-arm64-v8a-4.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2)
 
 | Light | Dark |
 |:---:|:---:|
@@ -21,19 +21,19 @@ Save a video, trim a clip, or download audio from a link. Both apps include yt-d
 
 **Windows** · Extract the entire archive to a writable folder and open **Kitclip.exe**. Keep the folder together. To upgrade, extract to a new folder and copy your previous `data` folder across to keep your settings.
 
-**Android preview** · Install the APK on a 64-bit ARM phone running Android 10 or later. Share a link to Kitclip or tap the clipboard icon. Choose MP4 or MP3, adjust the range and keep Kitclip open until the file appears in **Downloads/Kitclip**. The preview was tested on an emulator. Devices using 16 KB memory pages may have compatibility issues. [Android details](android/README.md)
+**Android preview** · Install the APK on a 64-bit ARM phone running Android 10 or later. Share a recording, paste links or use the folder button to open a local file. Pick a format, drag the handles and keep Kitclip open until saving finishes. Change **Save to** to use a different folder. The preview was tested on an emulator. Devices using 16 KB memory pages may have compatibility issues. [Android details](android/README.md)
 
-## Windows controls
+## Editing and downloading
 
-### Local videos in the Windows development build
+### Local videos
 
-Drag a video into Kitclip, click **Open file**, or press **Ctrl+O**. The installed Windows copy also appears in Explorer under **Open with → Kitclip** after registration. The portable app can open a video passed as a command-line argument. Local video processing runs offline through the bundled FFmpeg tools.
+On Android, tap the folder icon beside Paste or choose Kitclip from a video’s Share menu. On Windows, drag a video into Kitclip, click **Open file**, or press **Ctrl+O**. The installed Windows copy also appears in Explorer under **Open with → Kitclip** after registration. The portable app can open a video passed as a command-line argument. Local video processing runs offline through the bundled FFmpeg tools.
 
 Drag the markers or edit the times, preview the selection and click **Save clip**. **Precise** re-encodes the selection for accurate cuts. **Lossless** copies compressed video and audio without re-encoding, so the clip can begin at an earlier keyframe. Use **Advanced options** for a custom name or container. The source stays untouched, and duplicate files get numbered automatically.
 
 For a fixed installation, `scripts/Register-OpenWith.ps1 -Executable <path-to-Kitclip.exe>` adds the current user's Explorer entries without changing default players. The portable app makes no registry changes on launch.
 
-### MiniMax H3 preset in the Windows development build
+### MiniMax H3 preset
 
 After loading a local file or a link, select **H3** in the options panel. Choose **0°, 90°, 180° or 270°** to rotate clockwise from the original display orientation. The preview turns immediately. The exported frames include the rotation, so players and H3 see the same orientation. Adjust the markers and check the duration and frame count before choosing **Save H3 clip**. Turning H3 off restores your original range and format choices. Kitclip prepares the target video locally and leaves the character swap to your workflow.
 
@@ -63,7 +63,7 @@ If the site stops returning usable media information, **Update and Retry** check
 
 On Android, yt-dlp ships inside the signed app. **Update and Retry** checks for a newer Kitclip package. If you install an update, reopen the app within 30 minutes to resume. If the app is current, it retries immediately.
 
-## Windows advanced options
+## Advanced options
 
 Open **Advanced options** below Quality. Scroll inside the panel and press **Esc** or click the back arrow to return. Changes apply immediately for this session. The panel's **Reset** button leaves the clip range intact.
 
@@ -75,19 +75,19 @@ Open **Advanced options** below Quality. Scroll inside the panel and press **Esc
 
 Kitclip reads the clipboard when you paste. Inspecting a link contacts the source. The app uses [yt-dlp's extractors](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), including YouTube, Facebook, Instagram, TikTok and X. It ignores external yt-dlp configuration and does not import browser cookies. Specific posts may require sign-in or be unavailable. Save only media you have permission to use.
 
-The Windows queue handles one full file at a time. Cancel keeps completed files. Sizes marked ≈ are estimates and unavailable sizes are excluded from the total. For a clip, paste a single video. Hover the timeline to inspect a frame, or point to a handle for the first or last included frame. **Most replayed** centers your selection on the source’s replay peak when available. A full selection starts with up to 30 seconds.
+The queue handles one full file at a time. Cancel keeps completed files. Sizes marked ≈ are estimates and unavailable sizes are excluded from the total. For a clip, paste a single video. Hover the timeline on Windows or drag a handle on Android to preview the marked frame. **Most replayed** centers your selection on the source’s replay peak when available. A full selection starts with up to 30 seconds.
 
-On Windows, Kitclip uses storyboard images when supplied. For short videos it can fetch a temporary video file of up to 40 MiB as soon as you paste a link. This lets the timeline, playback and exact frame previews share a local file. A preview can also supply a precise cut if it matches the full-quality selection. Switching sources or closing the app releases the temporary file. Hover frames stay in memory for the current video.
+Kitclip uses storyboard images when supplied. For short videos it can fetch a temporary video file of up to 40 MiB as soon as you paste a link. This lets the timeline, playback and exact frame previews share a local file. A preview can also supply a precise cut if it matches the full-quality selection. Switching sources or closing the app releases the temporary file. Hover frames stay in memory for the current video.
 
-Kitclip can use an installed Node.js runtime for link extraction and the bundled QuickJS runtime for portable use. Eligible high-resolution video cuts can use NVIDIA hardware encoding with CPU fallback. Output file sizes can differ by encoder. H3 keeps its fixed frame and encoding settings.
+On Windows, Kitclip can use an installed Node.js runtime for link extraction and the bundled QuickJS runtime for portable use. Eligible high-resolution video cuts can use NVIDIA hardware encoding with CPU fallback. Android can use MediaCodec on supported hardware for high-resolution local cuts. Output file sizes can differ by encoder. H3 keeps its fixed frame and encoding settings.
 
-**Transcript** produces a plain text file. **Audio → Remove vocals** produces a 192 kbps instrumental MP3. On first use Kitclip fetches a verified [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runtime (16 MB) and either Whisper Tiny (117 MB) or Spleeter (36 MB) into the portable folder. The tools process audio locally. Speech recognition and vocal separation are approximate. Review the result, particularly around pauses or overlapping voices.
+**Transcript** produces a plain text file. **Audio → Remove vocals** produces a 192 kbps instrumental MP3. Kitclip downloads a verified Whisper Tiny (117 MB) or Spleeter (36 MB) model on first use. Windows also downloads the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runtime (16 MB). Android includes the runtime in the APK. The tools process audio locally. Speech recognition and vocal separation are approximate. Review the result, particularly around pauses or overlapping voices.
 
 Live and upcoming streams are unsupported. Trimming requires a known duration. Preview availability and sound depend on the streams the source provides. A download may work even when a preview is unavailable.
 
 ## Development
 
-The [Android build](android/README.md) shares its link and clip logic with Windows through Rust. See the [Android component notices](android/NOTICES.md) for source links and licenses.
+The [Android build](android/README.md) shares its link parsing, time markers, H3 frame rules and sizing with Windows through Rust. See the [Android component notices](android/NOTICES.md) for source links and licenses.
 
 The Windows app draws its own controls and window frame using Win32 and GDI+. It uses Windows fonts and native editing and folder selection. Rendering and input handling share the same layout.
 

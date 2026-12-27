@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.midnitefox.kitclip" android:versionName="1.1-preview" android:versionCode="3">
+    package="io.github.midnitefox.kitclip" android:versionName="1.2-preview" android:versionCode="4">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="Kitclip" android:icon="@drawable/fox" android:theme="@style/Kitclip"
@@ -14,6 +14,14 @@
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
+                <data android:mimeType="video/*"/>
+                <data android:mimeType="audio/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="video/*"/>
+                <data android:scheme="content" android:mimeType="audio/*"/>
             </intent-filter>
         </activity>
     </application>

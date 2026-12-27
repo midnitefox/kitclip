@@ -18,9 +18,17 @@ TOOLS = {
 }
 
 
-def fetch():
+def fetch(abi=None):
+    tools=TOOLS.copy()
+    if abi:
+        arch,digest={
+            'arm64-v8a':('aarch64','b5699127cbef0558930e90b82ea134c8f5df48de41416f1b03625c85c53a5d11'),
+            'x86_64':('x86_64','72aa1a5176dfe2d0730081a341737b67059ddfe26d942f84c75f77661d19096d'),
+        }[abi]
+        audio=f'sherpa-onnx-v1.13.7-android-{arch}-termux-shared.tar.bz2'
+        tools[audio]=(f'https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.7/{audio}',digest)
     CACHE.mkdir(parents=True, exist_ok=True)
-    for name, (url, digest) in TOOLS.items():
+    for name, (url, digest) in tools.items():
         dest = CACHE / name
         src = dest if dest.exists() else dest.with_suffix('.partial')
         if not dest.exists():
@@ -33,6 +41,7 @@ def fetch():
         if src != dest:
             src.replace(dest)
         print('Verified', name, flush=True)
+    return CACHE / audio if abi else None
 
 
 if __name__ == '__main__':

@@ -137,13 +137,13 @@ final class Controls {
     }
 
     final class Format extends RadioButton {
-        private final Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);
+
         Format(String label,String detail,Runnable click){
             super(context);
             setButtonDrawable(null);setAllCaps(false);setSingleLine(false);
             setTextSize(14);setIncludeFontPadding(false);
-            setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-            setPadding(dp(35),dp(8),dp(6),dp(8));setMinHeight(dp(58));
+            setGravity(Gravity.CENTER);setTextSize(13);
+            setPadding(dp(2),dp(7),dp(2),dp(7));setMinHeight(dp(55));
             SpannableString text=new SpannableString(label+"\n"+detail);
             text.setSpan(new TypefaceSpan("sans-serif-medium"),0,label.length(),0);
             text.setSpan(new ForegroundColorSpan(sub),label.length()+1,text.length(),0);
@@ -157,15 +157,6 @@ final class Controls {
             setTextColor(fg);
             setBackground(tap(checked?selected:card,checked?sub:line,10,0,0));
             setAlpha(available?1f:.55f);
-        }
-        @Override protected void onDraw(Canvas c){
-            super.onDraw(c);
-            float y=getBaseline()+(getPaint().ascent()+getPaint().descent())*.5f;
-            float x=18*unit;
-            ring.setColor(isChecked()?accent:rim);
-            c.drawCircle(x,y,7.5f*unit,ring);
-            ring.setColor(isChecked()?card:input);
-            c.drawCircle(x,y,(isChecked()?3.5f:6.5f)*unit,ring);
         }
     }
 }

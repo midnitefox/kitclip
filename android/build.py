@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import tarfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
@@ -25,10 +26,21 @@ def run(*cmd, **kwargs):
     subprocess.run([str(a) for a in cmd], check=True, **kwargs)
 
 
-def assets(folder, abi, native_lib):
+def assets(folder, abi, native_lib, speech):
     # Use the published executable payloads only. The app owns its UI and engine.
     with ZipFile(folder / 'unsigned.apk', 'a', ZIP_DEFLATED, compresslevel=3) as out:
         out.write(folder / 'classes.dex', 'classes.dex')
+        members={'lib/libonnxruntime.so':'libonnxruntime.so',
+                 'bin/sherpa-onnx-offline':'libspeech.so',
+                 'bin/sherpa-onnx-offline-source-separation':'libseparate.so'}
+        with tarfile.open(speech, 'r|bz2') as archive:
+            for item in archive:
+                rel=item.name.partition('/')[2]
+                if item.isfile() and rel in members:
+                    with archive.extractfile(item) as src, out.open(f'lib/{abi}/'+members.pop(rel),'w') as dst:
+                        shutil.copyfileobj(src,dst)
+        if members:
+            raise RuntimeError("Missing Android audio tools")
         out.write(native_lib, f'lib/{abi}/libkitclip.so')
         out.write(CACHE / YTDLP, 'assets/yt-dlp')
         out.writestr('assets/engine-version', YTDLP_VERSION)
@@ -119,7 +131,7 @@ def sign(tmp, dest, release_alias):
 
 
 def build(abi, testing, release_alias=None):
-    fetch()
+    speech=fetch(abi)
     native_lib = native(abi)
     name = 'Kitclip-' + abi + ('-test' if testing else '-dev') + '.apk'
     if release_alias:
@@ -131,7 +143,7 @@ def build(abi, testing, release_alias=None):
         tmp = Path(work)
         resources(tmp, testing)
         compile_app(tmp, testing)
-        assets(tmp, abi, native_lib)
+        assets(tmp, abi, native_lib, speech)
         run(TOOLS / 'zipalign.exe', '-P', '16', '4', tmp / 'unsigned.apk', tmp / 'aligned.apk')
         sign(tmp, dest, release_alias)
     print(dest, dest.stat().st_size, 'bytes')

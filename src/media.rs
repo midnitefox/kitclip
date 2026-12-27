@@ -15,6 +15,8 @@ use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 pub struct Media {
     #[serde(skip)]
     pub url: String,
+    #[serde(skip)]
+    pub details: source::Details,
     pub title: String,
     pub creator: String,
     pub source: String,
@@ -80,12 +82,15 @@ pub mod h3;
 pub mod local;
 
 fn ytdlp() -> Result<Command, String> {
+    let mut cmd = extractor()?;
+    cmd.args(["--no-playlist", "--playlist-items", "1"]);
+    Ok(cmd)
+}
+pub fn extractor() -> Result<Command, String> {
     let mut cmd = command("yt-dlp")?;
     cmd.args([
         "--ignore-config",
-        "--no-playlist",
-        "--playlist-items",
-        "1",
+        "--no-plugin-dirs",
         "--no-warnings",
         "--encoding",
         "utf-8",
@@ -110,7 +115,7 @@ fn seconds(value: f64) -> Option<f64> {
     (value.is_finite() && value > 0.0).then_some(value)
 }
 
-fn describe(url: String, info: &Value) -> Result<Media, String> {
+pub(crate) fn describe(url: String, info: &Value) -> Result<Media, String> {
     if info["is_live"] == true || info["live_status"] == "is_upcoming" {
         return Err(
             "This is a live or upcoming stream. Try the recording once it’s available.".into(),
@@ -134,7 +139,10 @@ fn describe(url: String, info: &Value) -> Result<Media, String> {
     let preview_format = formats
         .iter()
         .filter(|f| {
-            matches!(f["protocol"].as_str(), Some("http" | "https"))
+            matches!(
+                f["protocol"].as_str(),
+                Some("http" | "https" | "m3u8" | "m3u8_native")
+            ) && f["has_drm"] != true
                 && (audio_only || f["vcodec"] != "none")
                 && matches!(
                     f["ext"].as_str(),
@@ -144,6 +152,7 @@ fn describe(url: String, info: &Value) -> Result<Media, String> {
         .max_by_key(|f| {
             let height = f["height"].as_u64().unwrap_or(0);
             (
+                matches!(f["protocol"].as_str(), Some("http" | "https")),
                 f["acodec"] != "none",
                 height <= 720,
                 f["ext"] == "mp4",
@@ -154,6 +163,7 @@ fn describe(url: String, info: &Value) -> Result<Media, String> {
     let preview_muted = !silent && preview_format.is_some_and(|f| f["acodec"] == "none");
     let preview = preview_format
         .and_then(|f| f["url"].as_str())
+        .or_else(|| info["url"].as_str().filter(|_| info["has_drm"] != true))
         .and_then(web_url);
     let host = Url::parse(&url)
         .ok()
@@ -187,69 +197,19 @@ fn describe(url: String, info: &Value) -> Result<Media, String> {
         audio_only,
         silent,
         duration: info["duration"].as_f64().and_then(seconds),
-        frame_interval: None,
+        frame_interval: preview_format
+            .and_then(|f| f["fps"].as_f64())
+            .or_else(|| info["fps"].as_f64())
+            .and_then(seconds)
+            .map(|fps| 1. / fps),
+        details: source::Details::parse(info),
     })
 }
 
-pub fn inspect(input: &str, stop: &AtomicBool) -> Result<Media, String> {
-    let _guard = crate::updater::MEDIA.read().unwrap();
-    let url = web_url(input).ok_or("Paste an HTTP or HTTPS link without embedded credentials.")?;
-    let mut cmd = ytdlp()?;
-    cmd.args([
-        "--dump-json",
-        "--no-progress",
-        "--extractor-retries",
-        "1",
-        "--",
-        &url,
-    ]);
-    let mut metadata = None;
-    run(&mut cmd, stop, Some(Duration::from_secs(55)), |line| {
-        if metadata.is_none()
-            && line.starts_with('{')
-            && let Ok(value) = serde_json::from_str::<Value>(line)
-        {
-            metadata = Some(describe(url.clone(), &value));
-        }
-    })?;
-    let mut media = metadata.ok_or("No media found. Try a direct link to a video or post.")??;
-    // Generic direct-file links often have no duration in the extractor result.
-    if media.duration.is_none()
-        && let Some(preview) = &media.preview
-        && let Ok(mut probe) = command("ffprobe")
-    {
-        probe.args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "http,https,tcp,tls",
-            "-rw_timeout",
-            "6500000",
-            "-show_entries",
-            "format=duration:stream=codec_type",
-            "-of",
-            "json",
-            preview,
-        ]);
-        let mut result = String::new();
-        if run(&mut probe, stop, Some(Duration::from_secs(10)), |line| {
-            result.push_str(line)
-        })
-        .is_ok()
-            && let Ok(value) = serde_json::from_str::<Value>(&result)
-        {
-            media.duration = value["format"]["duration"]
-                .as_str()
-                .and_then(|s| s.parse().ok())
-                .and_then(seconds);
-            if let Some(tracks) = value["streams"].as_array() {
-                media.audio_only = !tracks.iter().any(|s| s["codec_type"] == "video");
-                media.silent = !tracks.iter().any(|s| s["codec_type"] == "audio");
-            }
-        }
-    }
-    Ok(media)
-}
+pub mod source;
+pub mod tools;
+#[cfg(test)]
+pub use source::inspect;
 
 fn validate_clip(media: &Media, range: Range) -> Result<(), String> {
     let Range { start, end } = range;
@@ -363,9 +323,9 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), Stri
             "ffmpeg_i:-rw_timeout 15000000 -timeout 15000000",
             "--downloader-args",
             if extra.h3.is_some() {
-                "ffmpeg_o:-threads 2 -preset veryfast -crf 12"
+                "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -preset veryfast -crf 12"
             } else {
-                "ffmpeg_o:-threads 2"
+                "ffmpeg_o:-progress pipe:2 -nostats -threads 2"
             },
         ]);
     }
@@ -377,13 +337,13 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), Stri
         "--progress-delta",
         "0.25",
         "--progress-template",
-        "download:STEP %(progress._percent_str)s",
+        "download:STEP %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s %(info.vcodec)s",
+        "--print","before_dl:STAGE transfer",
+        "--print","post_process:STAGE processing",
         "--print",
         "after_move:FILE %(filepath)j",
         "-o",
         "media.%(ext)s",
-        "--",
-        &media.url,
     ]);
     Ok(())
 }
@@ -470,12 +430,54 @@ fn move_unique(from: &Path, folder: &Path, stem: &str, ext: &str) -> Result<Path
     Err("Too many copies of this file already exist.".into())
 }
 
+#[derive(Debug)]
+pub struct Status(pub String, pub Option<f64>);
+impl Status {
+    pub fn stage(label: &str) -> Self {
+        Self(label.into(), None)
+    }
+    pub fn percent(action: &str, percent: f64) -> Self {
+        let p = percent.clamp(0., 100.);
+        Self(format!("{action}  ·  {p:.0}%"), Some(p))
+    }
+}
+fn transfer(raw: &str) -> Option<Status> {
+    let parts = raw.split_whitespace().collect::<Vec<_>>();
+    let num = |i: usize| {
+        parts
+            .get(i)?
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n > 0.)
+    };
+    let bytes = num(0)?;
+    let total = num(1).or_else(|| num(2));
+    let percent = total.map(|t| (bytes * 100. / t).min(100.));
+    let action = if parts.get(5) == Some(&"none") {
+        "Audio"
+    } else {
+        "Downloading"
+    };
+    let mut label = format!("{action}  ·  {}", source::size(bytes as u64));
+    if let (Some(t), Some(p)) = (total, percent) {
+        label += &format!(" / {}  ·  {p:.0}%", source::size(t as u64))
+    }
+    if let Some(speed) = num(3) {
+        label += &format!("  ·  {}/s", source::size(speed as u64))
+    }
+    if let Some(sec) = num(4) {
+        let s = sec as u64;
+        label += &format!("  ·  {}:{:02} left", s / 60, s % 60)
+    }
+    Some(Status(label, percent))
+}
+
 pub fn download(
     media: &Media,
     opts: Options,
     folder: &Path,
     stop: &AtomicBool,
-    mut progress: impl FnMut(f64) + Send,
+    mut progress: impl FnMut(Status) + Send,
 ) -> Result<PathBuf, String> {
     let _guard = crate::updater::MEDIA.read().unwrap();
     if opts.advanced.h3.is_some() {
@@ -491,21 +493,113 @@ pub fn download(
     }
     let mut cmd = ytdlp()?;
     configure(&mut cmd, media, &opts)?;
+    // Direct HTTP files need no second extraction. Reuse our precise cut
+    // and audio encoder, keeping remote protocol restrictions in force.
+    if media.details.direct
+        && opts.advanced.h3.is_none()
+        && opts.advanced.rate == 0
+        && opts.advanced.retries.is_none()
+        && !(media.audio_only && opts.format == Format::Video)
+    {
+        let u = Url::parse(&media.url).map_err(|_| "Invalid link")?;
+        let action = if opts.format == Format::Audio {
+            "Encoding audio"
+        } else if opts.clip.is_some() {
+            "Cutting video"
+        } else {
+            "Downloading"
+        };
+        progress(Status::stage(action));
+        let result = local::export(
+            Path::new(u.path()),
+            media,
+            opts.clone(),
+            folder,
+            stop,
+            |p| progress(Status::percent(action, p)),
+        );
+        if result.is_ok() || stop.load(Ordering::Relaxed) {
+            return result;
+        }
+        progress(Status::stage("Retrying with yt-dlp…"));
+    }
     let stage = tempfile::Builder::new()
         .prefix(".kitclip-")
         .tempdir_in(folder)
         .map_err(|e| format!("Choose a writable download folder. {e}"))?;
-    cmd.current_dir(stage.path());
     let mut saved = None;
-    run(&mut cmd, stop, None, |line| {
-        if let Some(raw) = line.strip_prefix("STEP ")
-            && let Ok(n) = raw.trim_end_matches('%').trim().parse::<f64>()
-        {
-            progress(n.clamp(0., 100.) * if opts.advanced.h3.is_some() { 0.5 } else { 1. });
-        } else if let Some(raw) = line.strip_prefix("FILE ") {
-            saved = serde_json::from_str::<PathBuf>(raw).ok();
+    let mut cached = media
+        .details
+        .info
+        .as_ref()
+        .filter(|(t, _)| t.elapsed() < Duration::from_secs(900));
+    loop {
+        cmd.current_dir(stage.path());
+        let mut bytes = 0;
+        if cached.is_some() {
+            progress(Status::stage("Opening streams…"))
         }
-    })?;
+        let mut report = |line: &str| {
+            if let Some(raw) = line.strip_prefix("STEP ")
+                && let Some(status) = transfer(raw)
+            {
+                progress(status);
+            } else if let Some(raw) = line.strip_prefix("FILE ") {
+                saved = serde_json::from_str::<PathBuf>(raw).ok();
+            } else if let Some(raw) = line.strip_prefix("total_size=") {
+                bytes = raw.parse().unwrap_or(0);
+            } else if let Some(raw) = line.strip_prefix("out_time_us=")
+                && let Ok(us) = raw.parse::<u64>()
+                && let Some(clip) = opts.clip
+            {
+                let mut status =
+                    Status::percent("Cutting clip", us as f64 / 10000. / (clip.end - clip.start));
+                if bytes > 0 {
+                    status.0 += &format!("  ·  {}", source::size(bytes))
+                }
+                progress(status);
+            } else if line == "STAGE transfer" {
+                progress(Status::stage(if opts.clip.is_some() {
+                    "Seeking to selection…"
+                } else {
+                    "Starting transfer…"
+                }));
+            } else if line == "STAGE processing" {
+                progress(Status::stage(if opts.format == Format::Audio {
+                    "Encoding audio…"
+                } else {
+                    "Finishing video…"
+                }));
+            }
+        };
+        if let Some((_, info)) = cached.take() {
+            cmd.args(["--load-info-json", "-"])
+                .stdin(std::process::Stdio::piped());
+            let (mut child, job) = crate::process::spawn(&mut cmd)?;
+            let mut input = child.stdin.take().unwrap();
+            let result = std::thread::scope(|s| {
+                s.spawn(move || {
+                    use std::io::Write;
+                    let _ = input.write_all(info.as_bytes());
+                });
+                crate::process::collect(child, job, stop, None, &mut report)
+            });
+            if result.is_err() && !stop.load(Ordering::Relaxed) {
+                progress(Status::stage("Refreshing stream links…"));
+                cmd = ytdlp()?;
+                configure(&mut cmd, media, &opts)?;
+                // Keep a stale or partial stream out of the fresh retry.
+                cmd.arg("--no-continue").arg("--force-overwrites");
+                saved = None;
+                continue;
+            }
+            result?;
+        } else {
+            cmd.args(["--", &media.url]);
+            run(&mut cmd, stop, None, &mut report)?;
+        }
+        break;
+    }
     if stop.load(Ordering::Relaxed) {
         return Err("Canceled".into());
     }
@@ -553,8 +647,9 @@ pub fn download(
         // yt-dlp has already sought to the requested time. Encode only the
         // temporary download, and retain the original range in the name.
         return h3::export(&file, 0., media, &opts, folder, stop, |n| {
-            progress(50. + n * 0.5)
+            progress(Status::percent("Encoding H3 video", n))
         });
     }
+    progress(Status::stage("Saving file…"));
     move_unique(&file, folder, &filename(media, &opts, &ext), &ext)
 }

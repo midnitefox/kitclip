@@ -2,12 +2,23 @@ Kitclip for Windows x64
 
 Extract the whole archive to a writable folder and open Kitclip.exe.
 Keep the bin and licenses folders and portable.flag beside the app.
-All media tools are included. Kitclip saves your preferences in data.
+Downloads and clipping work out of the box. Preferences stay in data.
 
-Paste a video or audio link with Ctrl+V. Choose the format, quality and
+Paste a link with Ctrl+V, or paste a list of links or a playlist to
+review the queue and estimated sizes. Choose the format, quality and
 save location. Drag the two timeline handles to trim, or click the times
 to type them. Reset returns to the full recording. For more controls,
 open Advanced options under Quality. The gear or F1 opens Settings.
+
+The timeline loads sample frames in the background. Hover a handle to
+see its first or last included frame. Most replayed uses the site's
+replay data when available. Preview availability varies by source.
+
+Transcript saves speech as text. Audio > Remove vocals saves an
+instrumental MP3. On first use Kitclip fetches verified offline tools
+from github.com/k2-fsa/sherpa-onnx (16 MB shared, up to 117 MB for
+Whisper or 36 MB for Spleeter). Audio stays on your PC. Results vary
+with speech clarity and the original mix.
 
 For a local video, drop it into Kitclip or use Open file (Ctrl+O).
 Move the markers, preview the selection, then choose Save clip.

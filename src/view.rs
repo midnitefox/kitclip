@@ -40,6 +40,10 @@ pub enum Hit {
     Play,
     Video,
     Audio,
+    Transcript,
+    Instrumental,
+    Replay,
+    Page(bool),
     Select(Choice),
     Item(usize),
     Back,
@@ -145,6 +149,8 @@ pub struct Ui {
     pub max_scroll: i32,
     pub scroll_area: Rect,
     pub track: Rect,
+    pub row: usize,
+    pub page: usize,
     pub grab_offset: f64,
     pub editor: Rect,
     pub zoom: bool,
@@ -480,7 +486,7 @@ impl Scene<'_> {
             if width < 240 {
                 "Paste a link"
             } else {
-                "Paste a video or audio link"
+                "Paste links or a playlist"
             },
             !a.busy,
         );
@@ -503,6 +509,12 @@ impl Scene<'_> {
         self.c.fill(r(b.x + 1, b.y + 67, b.w - 2, 1), 0, p.line);
         let v = r(b.x + 1, b.y + 68, b.w - 2, b.h - 69);
         self.c.clip(b.inset(1, 1), 14);
+        if !a.queue.is_empty() {
+            self.queue(v);
+            self.c.reset_clip();
+            return;
+        }
+        self.u.row = 0;
         if let Some(m) = &a.media {
             if let Some(f) = &a.frame {
                 self.c.fill(v, 0, 0x0b0b0e);
@@ -751,7 +763,11 @@ impl Scene<'_> {
             r(b.right() - 62, b.y - 2, 62, 28),
             "H3",
             if a.h3() { "\u{e73e}" } else { "" },
-            !a.busy && !a.loading && a.media.is_some(),
+            !a.busy
+                && !a.loading
+                && a.media.is_some()
+                && a.queue.is_empty()
+                && !a.media.as_ref().is_some_and(|m| m.audio_only),
             a.h3(),
         );
         if a.h3() {
@@ -760,74 +776,119 @@ impl Scene<'_> {
         }
         let y = b.y + 24 + g;
         self.label(r(b.x, y, b.w, 20), "Format");
-        let w = (b.w - 12) / 2;
-        for (i, id) in [Video, Audio].iter().enumerate() {
-            let audio = i == 1;
-            let active = audio == a.audio;
+        use crate::media::tools::Extra;
+        let text = a.extra == Extra::Transcript;
+        let vocal = a.extra == Extra::Instrumental;
+        let w = (b.w - 12) / 3;
+        for (i, id) in [Video, Audio, Transcript].into_iter().enumerate() {
+            let active = if text {
+                id == Transcript
+            } else if a.audio {
+                id == Audio
+            } else {
+                id == Video
+            };
             let enabled = !a.busy
-                && !a
-                    .media
-                    .as_ref()
-                    .is_some_and(|m| if audio { m.silent } else { m.audio_only });
-            let t = r(b.x + i as i32 * (w + 12), y + 26, w, 58);
+                && !(a.queue.is_empty()
+                    && a.media
+                        .as_ref()
+                        .is_some_and(|m| if id == Video { m.audio_only } else { m.silent }));
+            let t = r(
+                b.x + i as i32 * (w + 6),
+                y + 25,
+                if i == 2 { b.w - 2 * (w + 6) } else { w },
+                54,
+            );
             if enabled {
-                self.control(*id, t)
+                self.control(id, t)
             }
             self.c.panel(
                 t,
-                10,
-                if active || self.hot(*id) && enabled {
+                9,
+                if active || self.hot(id) && enabled {
                     p.sub
                 } else {
                     p.line
                 },
                 if active { p.selected } else { p.card },
             );
-            self.c.panel(
-                r(t.x + 11, t.y + 12, 15, 15),
-                8,
-                if active { p.accent } else { p.rim },
-                if active { p.accent } else { p.input },
-            );
-            if active {
-                self.c.fill(r(t.x + 15, t.y + 16, 7, 7), 4, p.card);
-            }
-            self.c.heading(
-                r(t.x + 34, t.y + 12, w - 37, 15),
-                if audio { "Audio" } else { "Video" },
-                14,
-                if enabled { p.fg } else { p.muted },
-            );
-            let extra = match if audio {
-                a.audio_container
-            } else {
-                a.video_container
-            } {
-                Container::Auto if audio => "MP3",
-                Container::Auto if a.local.is_some() && !a.advanced.fast_cut => "MP4",
-                Container::Auto => "Auto format",
-                Container::Mp4 => "MP4",
-                Container::Mkv => "MKV",
-                Container::Flac => "FLAC",
-                Container::Wav => "WAV",
+            let extra = match id {
+                Video => match a.video_container {
+                    Container::Mkv => "MKV",
+                    Container::Mp4 => "MP4",
+                    _ if a.local.is_some() && !a.advanced.fast_cut => "MP4",
+                    _ => "Auto",
+                },
+                Audio if vocal => "Music",
+                Audio => match a.audio_container {
+                    Container::Flac => "FLAC",
+                    Container::Wav => "WAV",
+                    _ => "MP3",
+                },
+                _ => "TXT",
             };
-            self.small(r(t.x + 34, t.y + 29, w - 37, 20), extra);
+            let fg = if enabled { p.fg } else { p.muted };
+            self.c.text(
+                r(t.x, t.y + 7, t.w, 20),
+                ["Video", "Audio", "Transcript"][i],
+                14,
+                true,
+                fg,
+                CENTER,
+            );
+            self.c.text(
+                r(t.x, t.y + 27, t.w, 19),
+                extra,
+                12,
+                false,
+                if enabled { p.sub } else { p.muted },
+                CENTER,
+            )
         }
         let y = y + 84 + g;
         let local_video = a.local.is_some() && !a.audio;
-        self.label(
-            r(b.x, y, b.w, 20),
-            if local_video { "Clip mode" } else { "Quality" },
-        );
         let q = r(b.x, y + 25, b.w, 32);
-        if local_video {
-            self.select(Choice::Cut, q, !a.busy)
-        } else if a.audio && a.audio_container != Container::Auto {
-            self.small(q, "Lossless · source quality")
+        if text {
+            self.label(r(b.x, y, b.w, 20), "Offline transcription");
+            self.small(q, "Whisper  ·  Automatic language detection");
         } else {
-            self.select(Choice::Quality, q, !a.busy)
+            self.label(
+                r(b.x, y, b.w, 20),
+                if local_video { "Clip mode" } else { "Quality" },
+            );
+            if a.audio {
+                let t = r(b.right() - 142, y - 2, 142, 23);
+                self.button(
+                    Instrumental,
+                    t,
+                    "Remove vocals",
+                    if vocal { "\u{e73e}" } else { "" },
+                    !a.busy,
+                    vocal,
+                )
+            }
+            if local_video {
+                self.select(Choice::Cut, q, !a.busy)
+            } else if vocal {
+                self.small(q, "Instrumental MP3  ·  192 kbps")
+            } else if a.audio && a.audio_container != Container::Auto {
+                self.small(q, "Lossless · source quality")
+            } else {
+                self.select(Choice::Quality, q, !a.busy)
+            }
         }
         let t = r(b.x, q.bottom() + g, b.w, 32);
+        if text || vocal {
+            self.small(
+                t,
+                if text {
+                    "Plain text  ·  Saved beside your downloads"
+                } else {
+                    "Spleeter  ·  Processed on this PC"
+                },
+            );
+            return;
+        }
         self.control(More, t);
         self.c
             .panel(t, 9, p.rim, if self.hot(More) { p.over } else { p.input });
@@ -1017,6 +1078,158 @@ impl Scene<'_> {
         self.c
             .icon(r(dir.right() - 28, dir.y, 24, dir.h), "\u{e712}", 14, p.sub);
     }
+    fn queue(&mut self, v: Rect) {
+        let p = self.p;
+        let a = self.a;
+        let count = a.queue.len();
+        let page = ((v.h - 52) / 46).max(1) as usize;
+        self.u.page = page;
+        let row = self.u.row.min(count.saturating_sub(page));
+        self.u.row = row;
+        let opts = a.options();
+        self.label(r(v.x + 16, v.y + 10, 82, 26), "Queue");
+        self.small(
+            r(v.x + 84, v.y + 10, v.w - 180, 26),
+            &format!("{}–{} of {count}", row + 1, (row + page).min(count)),
+        );
+        if count > page {
+            for (i, forward) in [false, true].into_iter().enumerate() {
+                self.button(
+                    Page(forward),
+                    r(v.right() - 86 + i as i32 * 37, v.y + 9, 31, 27),
+                    "",
+                    if forward { "\u{e70d}" } else { "\u{e70e}" },
+                    if forward { row + page < count } else { row > 0 },
+                    false,
+                );
+            }
+        }
+        for (i, item) in a.queue.iter().enumerate().skip(row).take(page) {
+            let y = v.y + 45 + 46 * (i - row) as i32;
+            let live = Some(i) == a.current;
+            if live {
+                self.c.fill(r(v.x + 7, y, v.w - 14, 44), 7, p.selected)
+            }
+            self.c.text(
+                r(v.x + 10, y, 34, 43),
+                &if item.saved.is_some() {
+                    "✓".into()
+                } else {
+                    (i + 1).to_string()
+                },
+                14,
+                true,
+                p.sub,
+                CENTER,
+            );
+            self.text(
+                r(v.x + 49, y + 2, v.w - 155, 20),
+                item.media.as_ref().map_or(item.link.as_str(), |m| &m.title),
+            );
+            let line = if live {
+                a.status.as_str()
+            } else if item.saved.is_some() {
+                "Saved"
+            } else if let Some(e) = &item.error {
+                e
+            } else {
+                item.media.as_ref().map_or("Checking…", |m| &m.source)
+            };
+            self.c.text(
+                r(v.x + 49, y + 21, v.w - 66, 19),
+                line,
+                12,
+                false,
+                if item.error.is_some() {
+                    p.danger
+                } else {
+                    p.sub
+                },
+                LEFT,
+            );
+            let bytes = item
+                .saved
+                .as_ref()
+                .map(|_| crate::media::source::size(item.bytes))
+                .or_else(|| {
+                    let m = item.media.as_ref()?;
+                    a.estimate(m, &crate::batch::options(m, &opts))
+                        .map(|n| format!("≈ {}", crate::media::source::size(n)))
+                })
+                .unwrap_or_else(|| "—".into());
+            self.c.text(
+                r(v.right() - 105, y + 2, 88, 20),
+                &bytes,
+                13,
+                false,
+                p.sub,
+                RIGHT,
+            );
+        }
+    }
+    fn summary(&mut self, b: Rect) {
+        let p = self.p;
+        let a = self.a;
+        let opts = a.options();
+        let mut bytes = 0_u64;
+        let mut unknown = 0;
+        let mut done = 0;
+        let mut failed = 0;
+        for row in &a.queue {
+            if row.saved.is_some() {
+                done += 1;
+                bytes = bytes.saturating_add(row.bytes);
+            } else if let Some(m) = &row.media {
+                if let Some(n) = a.estimate(m, &crate::batch::options(m, &opts)) {
+                    bytes = bytes.saturating_add(n)
+                } else {
+                    unknown += 1
+                }
+            } else if row.error.is_some() {
+                failed += 1
+            } else {
+                unknown += 1
+            }
+        }
+        let total = a.queue.len();
+        self.c
+            .heading(r(b.x + 20, b.y + 13, 180, 25), "Batch download", 16, p.fg);
+        self.c.text(
+            r(b.cx(), b.y + 13, b.w / 2 - 20, 25),
+            &format!("{done} of {total} saved"),
+            14,
+            true,
+            p.fg,
+            RIGHT,
+        );
+        self.small(
+            r(b.x + 20, b.y + 42, b.w - 40, 23),
+            &format!(
+                "{}  ·  {unknown} sizes unknown  ·  {failed} unavailable",
+                if bytes > 0 {
+                    format!("≈ {} total", crate::media::source::size(bytes))
+                } else {
+                    "Size unavailable".into()
+                }
+            ),
+        );
+        let track = r(b.x + 20, b.cy() + 4, b.w - 40, 5);
+        self.c.fill(track, 3, p.line);
+        self.c.fill(
+            r(
+                track.x,
+                track.y,
+                (track.w as f64 * done as f64 / total as f64) as i32,
+                5,
+            ),
+            3,
+            p.accent,
+        );
+        self.small(
+            r(b.x + 20, b.bottom() - 45, b.w - 40, 26),
+            "Full files  ·  One at a time  ·  Cancel keeps finished files",
+        );
+    }
     fn timeline(&mut self, b: Rect) {
         let p = self.p;
         let a = self.a;
@@ -1024,6 +1237,10 @@ impl Scene<'_> {
         let active = d > 0. && !a.busy;
         let locked = a.locked_length();
         self.c.panel(b, 15, p.line, p.card);
+        if !a.queue.is_empty() {
+            self.summary(b);
+            return;
+        }
         self.c
             .icon(r(b.x + 15, b.y + 11, 22, 27), "\u{e8c6}", 16, p.fg);
         self.c
@@ -1036,77 +1253,132 @@ impl Scene<'_> {
             active && (a.clipped() || locked.is_some()),
             false,
         );
-        let track = r(
-            b.x + 27,
-            b.cy() - if locked.is_some() { 2 } else { 6 },
-            b.w - 54,
-            5,
-        );
+        let media = a.media.as_ref();
+        let has_heat = media.and_then(|m| m.peak()).is_some();
+        if has_heat {
+            self.button(
+                Replay,
+                r(b.right() - 246, b.y + 10, 149, 28),
+                "Most replayed",
+                "\u{e734}",
+                active,
+                false,
+            )
+        }
+        if let Some(size) = media.and_then(|m| a.estimate(m, &a.options())) {
+            self.small(
+                r(b.x + 143, b.y + 10, 165, 28),
+                &format!("≈ {}", crate::media::source::size(size)),
+            );
+        }
+        let top = b.y
+            + if locked.is_some() {
+                62
+            } else if has_heat {
+                56
+            } else {
+                46
+            };
+        let track = r(b.x + 26, top, b.w - 52, (b.bottom() - top - 56).max(26));
         self.u.track = track;
         if active {
-            self.control(Track, track.inset(-9, -16))
-        }
-        self.c.fill(track, 3, p.line);
-        for i in 0..=80 {
-            let h = if i % 10 == 0 {
-                8
-            } else if i % 5 == 0 {
-                6
-            } else {
-                3
-            };
-            self.c
-                .fill(r(track.x + i * track.w / 80, track.y + 12, 1, h), 0, p.rim);
+            self.control(Track, track.inset(-8, -3))
         }
         let pos = |s: f64| track.x + (s / d * track.w as f64).round() as i32;
         let start = if d > 0. { pos(a.from) } else { track.x };
         let end = if d > 0. { pos(a.to) } else { track.right() };
+        if has_heat
+            && locked.is_none()
+            && let Some(m) = media
+        {
+            for &(s, e, value) in &m.details.heat {
+                let h = (12. * value) as i32 + 1;
+                self.c.fill(
+                    r(pos(s), track.y - h - 3, (pos(e) - pos(s) - 1).max(1), h),
+                    1,
+                    p.sub,
+                )
+            }
+        }
+        self.c.fill(track, 6, p.input);
+        let state = self.c.save_state();
+        self.c.clip(track, 6);
+        let count = a.tiles.len() as i32;
+        for (i, tile) in a.tiles.iter().enumerate() {
+            let x = track.x + track.w * i as i32 / count;
+            let w = track.x + track.w * (i as i32 + 1) / count - x;
+            let cell = r(x, track.y, w, track.h);
+            if let Some(frame) = tile {
+                let saved = self.c.save_state();
+                self.c.clip(cell, 0);
+                let rot = a.h3_rotation().unwrap_or_default();
+                let (_, _, sw, sh) = frame.picture_rect();
+                let ratio = if rot.swaps_axes() {
+                    sh as f64 / sw as f64
+                } else {
+                    sw as f64 / sh as f64
+                };
+                let width = (cell.h as f64 * ratio).ceil() as i32;
+                let height = (cell.w as f64 / ratio).ceil() as i32;
+                self.c.frame(
+                    r(
+                        cell.cx() - width.max(w) / 2,
+                        cell.cy() - height.max(cell.h) / 2,
+                        width.max(w),
+                        height.max(cell.h),
+                    ),
+                    frame,
+                    rot,
+                );
+                self.c.restore(saved);
+            } else {
+                if i % 2 == 1 {
+                    self.c.fill(cell, 0, p.line)
+                }
+                for j in 1..=4 {
+                    self.c.fill(r(x + w * j / 5, cell.cy() - 3, 1, 6), 0, p.rim)
+                }
+            }
+        }
         if d > 0. {
-            self.c.fill(r(start, track.y, end - start, 5), 2, p.accent);
+            if start > track.x {
+                self.c
+                    .shade(r(track.x, track.y, start - track.x, track.h), 164)
+            }
+            if end < track.right() {
+                self.c
+                    .shade(r(end, track.y, track.right() - end, track.h), 164)
+            }
+        }
+        self.c.restore(state);
+        if d > 0. {
+            for y in [track.y, track.bottom() - 2] {
+                self.c
+                    .fill(r(start, y, (end - start).max(1), 2), 0, p.accent)
+            }
+            for (first, x) in [(true, start), (false, end)] {
+                let id = Handle(first);
+                let knob = r(if first { x - 8 } else { x - 2 }, track.y, 10, track.h);
+                if active && locked.is_none() {
+                    self.control(id, knob.inset(-5, -3))
+                }
+                self.c
+                    .fill(knob, 4, if self.hot(id) { p.fg } else { p.accent });
+                self.c.fill(r(knob.cx() - 1, knob.cy() - 7, 2, 14), 1, p.on);
+            }
         }
         if let Some(length) = locked {
             let center = ((start + end) / 2).clamp(b.x + 44, b.right() - 44);
-            let tag = r(center - 26, track.y - 32, 52, 22);
+            let tag = r(center - 24, track.y - 23, 48, 20);
             if active {
                 self.control(MoveRange, tag);
             }
-            self.c.panel(
-                tag,
-                7,
-                if self.hot(MoveRange) { p.accent } else { p.rim },
-                p.input,
-            );
-            self.c
-                .icon(r(tag.x + 6, tag.y, 16, tag.h), "\u{e72e}", 12, p.sub);
-            self.c.text(
-                r(tag.x + 22, tag.y, 24, tag.h),
-                length.label(),
-                13,
-                true,
-                p.fg,
-                CENTER,
-            );
+            self.c.panel(tag, 7, p.rim, p.selected);
+            self.c.text(tag, length.label(), 13, true, p.fg, CENTER);
         }
         if a.playing && d > 0. {
             self.c
-                .fill(r(pos(a.position), track.y - 8, 2, 26), 1, p.sub)
-        }
-        for (first, x) in [(true, start), (false, end)] {
-            let id = Handle(first);
-            let size = if locked.is_some() {
-                13
-            } else if active && self.hot(id) {
-                21
-            } else {
-                17
-            };
-            let center = track.cy();
-            let knob = r(x - size / 2, center - size / 2, size, size);
-            if active && locked.is_none() {
-                self.control(id, knob.inset(-5, -6));
-            }
-            self.c.fill(knob, 12, if active { p.accent } else { p.rim });
-            self.c.fill(knob.inset(2, 2), 10, p.card);
+                .fill(r(pos(a.position), track.y, 2, track.h), 1, p.accent)
         }
         let y = b.bottom() - 48;
         let stamp = |seconds: f64| {
@@ -1147,18 +1419,72 @@ impl Scene<'_> {
             CENTER,
         );
     }
+    fn popup(&mut self) {
+        let a = self.a;
+        let Some(target) = a.target else { return };
+        if a.busy || a.duration() <= 0. {
+            return;
+        }
+        let t = self.u.track;
+        let x = t.x + (t.w as f64 * target.at / a.duration()).round() as i32;
+        let y = t.y - 149 - if a.locked_length().is_some() { 24 } else { 0 };
+        let bounds = r((x - 95).clamp(t.x - 9, t.right() - 181), y, 190, 139);
+        let p = self.p;
+        self.c.fill(r(x - 1, t.y, 2, t.h), 1, p.fg);
+        self.c.panel(bounds, 10, p.rim, p.card);
+        let picture = r(bounds.x + 5, bounds.y + 5, 180, 101);
+        self.c.fill(picture, 6, 0x09090b);
+        if let Some(Some(f)) = &a.still {
+            self.c
+                .frame(picture, f, a.h3_rotation().unwrap_or_default());
+        } else {
+            self.c.text(
+                picture,
+                if a.still.is_none() {
+                    "Seeking…"
+                } else {
+                    "Frame unavailable"
+                },
+                13,
+                false,
+                0xd4d4d8,
+                CENTER,
+            );
+        }
+        let stamp = if a.locked_length().is_some() {
+            time(target.at.round()).trim_end_matches(".00").to_string()
+        } else {
+            time(target.at)
+        };
+        self.c.text(
+            r(bounds.x, bounds.bottom() - 31, bounds.w, 29),
+            &stamp,
+            14,
+            true,
+            p.fg,
+            CENTER,
+        )
+    }
     fn footer(&mut self, b: Rect) {
         let p = self.p;
         let a = self.a;
         self.c.fill(r(b.x, b.y, b.w, 1), 0, p.line);
-        if a.busy {
-            self.c.fill(
-                r(b.x, b.y, (a.progress * b.w as f64 / 100.) as i32, 3),
-                1,
-                p.accent,
-            );
+        if a.busy || a.loading {
+            let track = if a.progress > 0. && a.busy {
+                r(b.x, b.y, (a.progress * b.w as f64 / 100.) as i32, 3)
+            } else {
+                let t = a.started.elapsed().as_secs_f64();
+                r(
+                    b.x + ((t.sin() + 1.) * 0.4 * b.w as f64) as i32,
+                    b.y,
+                    b.w / 5,
+                    3,
+                )
+            };
+            self.c.fill(track, 1, p.accent);
         }
         let y = b.cy() - 17;
+        let elapsed = format!("{}  ·  {}s", a.status, a.started.elapsed().as_secs());
         self.c.text(
             r(
                 b.x,
@@ -1172,7 +1498,9 @@ impl Scene<'_> {
                 },
                 34,
             ),
-            if !a.h3()
+            if a.busy || a.loading {
+                &elapsed
+            } else if !a.h3()
                 && a.local.is_some()
                 && !a.audio
                 && a.media.is_some()
@@ -1228,6 +1556,21 @@ impl Scene<'_> {
         }
         let label = if a.busy {
             "Cancel"
+        } else if !a.queue.is_empty() {
+            if a.queue
+                .iter()
+                .all(|r| r.media.is_none() || r.saved.is_some())
+            {
+                "Finished"
+            } else if a.saved.is_some() {
+                "Resume queue"
+            } else {
+                "Download all"
+            }
+        } else if !a.h3() && a.extra == crate::media::tools::Extra::Transcript {
+            "Save transcript"
+        } else if !a.h3() && a.extra == crate::media::tools::Extra::Instrumental {
+            "Save instrumental"
         } else if a.h3() {
             "Save H3 clip"
         } else if a.local.is_some() {
@@ -1260,7 +1603,13 @@ impl Scene<'_> {
             } else {
                 "\u{e896}"
             },
-            a.busy || a.media.is_some(),
+            a.busy
+                || (!a.loading
+                    && a.media.is_some()
+                    && (a.queue.is_empty()
+                        || a.queue
+                            .iter()
+                            .any(|r| r.media.is_some() && r.saved.is_none()))),
             true,
         );
     }
@@ -1509,5 +1858,7 @@ pub fn render(c: &mut Canvas, u: &mut Ui, a: &App) {
         scene.modal(w, h)
     } else if let Some((kind, index)) = scene.u.menu {
         scene.menu(w, h, kind, index)
+    } else {
+        scene.popup()
     }
 }

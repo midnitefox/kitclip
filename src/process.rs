@@ -167,11 +167,16 @@ pub fn run(
     cmd: &mut Command,
     stop: &AtomicBool,
     timeout: Option<Duration>,
-    mut line: impl FnMut(&str) + Send,
+    line: impl FnMut(&str) + Send,
 ) -> Result<(), String> {
     if stop.load(Ordering::Relaxed) {
         return Err("Canceled".into());
     }
+    let (child, job) = spawn(cmd)?;
+    collect(child, job, stop, timeout, line)
+}
+
+pub fn spawn(cmd: &mut Command) -> Result<(Child, Job), String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Couldn’t launch the media tool. {e}"))?;
@@ -180,10 +185,22 @@ pub fn run(
         let _ = child.wait();
         format!("Couldn’t manage the media process. {err}")
     })?;
+    Ok((child, job))
+}
+
+pub fn collect(
+    mut child: Child,
+    job: Job,
+    stop: &AtomicBool,
+    timeout: Option<Duration>,
+    line: impl FnMut(&str) + Send,
+) -> Result<(), String> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let started = Instant::now();
+    let line = std::sync::Mutex::new(line);
     thread::scope(|scope| {
+        let line = &line;
         let out = scope.spawn(move || {
             let mut input = BufReader::new(stdout);
             let mut buf = Vec::new();
@@ -199,17 +216,34 @@ pub fn run(
                 if n == 32 * 1024 * 1024 {
                     return Err(io::Error::other("Media description too large"));
                 }
-                line(String::from_utf8_lossy(&buf).trim());
+                line.lock().unwrap()(String::from_utf8_lossy(&buf).trim());
             }
             Ok::<_, io::Error>(())
         });
         let err = scope.spawn(move || {
             let mut tail = Vec::new();
             let mut data = [0; 4096];
+            // With --print, yt-dlp writes progress to stderr. Keep diagnostics
+            // separate from metadata and forward only known progress records.
+            let mut record = Vec::new();
             let mut reader = stderr;
             while let Ok(n) = reader.read(&mut data) {
                 if n == 0 {
                     break;
+                }
+                for &c in &data[..n] {
+                    if c == b'\n' || c == b'\r' {
+                        if record.starts_with(b"STEP ")
+                            || record.starts_with(b"out_time_us=")
+                            || record.starts_with(b"STAGE ")
+                            || record.starts_with(b"total_size=")
+                        {
+                            line.lock().unwrap()(String::from_utf8_lossy(&record).trim());
+                        }
+                        record.clear();
+                    } else if record.len() < 2048 {
+                        record.push(c)
+                    }
                 }
                 tail.extend_from_slice(&data[..n]);
                 if tail.len() > 16384 {
@@ -228,7 +262,7 @@ pub fn run(
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status.success()),
                 Err(e) => break Err(e.to_string()),
-                Ok(None) => thread::sleep(Duration::from_millis(60)),
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
             }
         };
         drop(job);

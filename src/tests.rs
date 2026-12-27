@@ -96,7 +96,9 @@ fn fixture() -> String {
 fn fixture_video_audio_and_cancellation() {
     let stop = AtomicBool::new(false);
     let folder = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
     let media = media::inspect(&fixture(), &stop).unwrap();
+    println!("Read direct link in {:?}", started.elapsed());
     assert_eq!(media.duration, Some(12.));
     let mut opts = Options {
         format: Format::Video,
@@ -105,7 +107,9 @@ fn fixture_video_audio_and_cancellation() {
         advanced: Default::default(),
     };
     let download = |options| media::download(&media, options, folder.path(), &stop, |_| {});
+    let started = std::time::Instant::now();
     let video = download(opts.clone()).unwrap();
+    println!("Saved in {:?}", started.elapsed());
     let full = duration(&video);
     assert!((full - 12.).abs() < 0.1);
     let copy = download(opts.clone()).unwrap();
@@ -130,7 +134,13 @@ fn fixture_video_audio_and_cancellation() {
             thread::sleep(Duration::from_millis(170));
             stop.store(true, Ordering::Relaxed);
         });
-        assert_eq!(download(opts).unwrap_err(), "Canceled");
+        // Give cancellation a deterministic in-flight transfer on fast PCs.
+        let mut delayed = media.clone();
+        delayed.url = delayed.url.replace("synthetic.mp4", "slow.mp4");
+        assert_eq!(
+            media::download(&delayed, opts, folder.path(), &stop, |_| {}).unwrap_err(),
+            "Canceled"
+        );
     });
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
 }
@@ -239,4 +249,64 @@ fn youtube_clip() {
     println!("Measured {length:.3}s, tracks {streams}");
     assert!(streams.contains("video,360") && streams.contains("audio"));
     assert!((length - 3.).abs() < 0.16);
+}
+
+#[test]
+#[ignore = "synthetic loopback extractor test"]
+fn fixture_extractor_reuse() {
+    use std::{sync::Arc, time::Instant};
+    let stop = Arc::new(AtomicBool::new(false));
+    let input = fixture().replace("synthetic.mp4", "synthetic");
+    let t = Instant::now();
+    let cold = media::inspect(&input, &stop).unwrap();
+    println!("Cold extractor {:?}", t.elapsed());
+    assert!(cold.details.info.is_some());
+    let warm = media::source::warm();
+    thread::sleep(Duration::from_secs(3));
+    let t = Instant::now();
+    let source = media::source::lookup(&input, &stop, Some(warm)).unwrap();
+    println!("Warm extractor {:?}", t.elapsed());
+    assert_eq!(source.duration, Some(12.));
+    let folder = tempfile::tempdir().unwrap();
+    for clip in [None, Some(Range { start: 1., end: 4. })] {
+        let opts = Options {
+            format: Format::Video,
+            quality: 0,
+            clip,
+            advanced: Default::default(),
+        };
+        let mut stages = vec![];
+        let saved =
+            media::download(&source, opts, folder.path(), &stop, |s| stages.push(s.0)).unwrap();
+        println!("Stages {stages:?}");
+        assert!(!stages.iter().any(|s| s.starts_with("Refreshing")));
+        assert!(stages.iter().any(|s| s.contains('%')));
+        assert!((duration(&saved) - if clip.is_some() { 3. } else { 12. }).abs() < 0.2);
+    }
+}
+
+#[test]
+fn batch_links_and_replay_selection() {
+    let links = batch::links(
+        "https://example.org/a\r\nhttps://example.org/b https://example.org/a file:///unsafe",
+    );
+    assert_eq!(links, ["https://example.org/a", "https://example.org/b"]);
+    assert!(batch::playlist("https://example.org/playlist?list=1"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = model::App::new(Settings::read(&dir.path().join("a")), dir.path().join("a"));
+    let m=media::describe("https://example.org/video".into(),&json!({"duration":120.0,"formats":[{"height":4320,"filesize":10000000,"vcodec":"av01"}],"heatmap":[{"start_time":20,"end_time":23,"value":0.2},{"start_time":115,"end_time":119,"value":1.0}]})).unwrap();
+    assert_eq!(m.heights, [4320]);
+    app.media = Some(m);
+    app.to = 120.;
+    app.jump();
+    assert_eq!((app.from, app.to), (90., 120.));
+    assert_eq!(
+        app.media.as_ref().unwrap().estimate(&app.options()),
+        Some(2500000)
+    );
+    app.from = 40.;
+    app.to = 45.;
+    app.jump();
+    assert_eq!(app.to - app.from, 5.);
+    assert!(app.from <= 117. && app.to >= 117.);
 }

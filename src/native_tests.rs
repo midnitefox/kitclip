@@ -73,6 +73,7 @@ fn readme_screenshots() {
     app.url = "https://example.org/summer.mp4".into();
     app.media = Some(crate::media::Media {
         url: app.url.clone(),
+        details: Default::default(),
         title: "A summer evening in the mountains".into(),
         creator: "Outdoor Films".into(),
         source: "example.org".into(),
@@ -454,4 +455,116 @@ fn native_clip(retry: bool) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+#[ignore = "synthetic timeline and queue on loopback"]
+fn fixture_filmstrip_and_queue() {
+    use local_tests::wait_until;
+    let _engine = Engine::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let win = Window::create(isolated(tmp.path())).unwrap();
+    let link = std::env::var("KITCLIP_FIXTURE").unwrap();
+    win.state.borrow_mut().app.inspect(&link);
+    wait_until(&win, |a| a.tiles.iter().all(Option::is_some));
+    let dpi = unsafe { GetDpiForWindow(win.hwnd) };
+    let point = |x: i32, y: i32| (px(x, dpi) | (px(y, dpi) << 16)) as isize;
+    {
+        let mut state = win.state.borrow_mut();
+        let s = &mut *state;
+        assert!(
+            s.app.tiles[0].as_ref().unwrap().pixels != s.app.tiles[10].as_ref().unwrap().pixels
+        );
+        s.app.media.as_mut().unwrap().details.heat = (0..80)
+            .map(|i| {
+                (
+                    i as f64 * 0.15,
+                    (i + 1) as f64 * 0.15,
+                    1. / (1. + (i as f64 - 59.).abs() * 0.2),
+                )
+            })
+            .collect();
+        s.app.set_range(true, 2.);
+        s.app.set_range(false, 6.);
+        s.layout();
+        let h = s.ui.bounds(Handle(false)).unwrap();
+        s.pointer(WM_MOUSEMOVE, point(h.cx(), h.cy()));
+    }
+    // A hidden HWND immediately receives WM_MOUSELEAVE from Windows.
+    // Pump worker notifications without dispatching that synthetic leave.
+    let start = Instant::now();
+    loop {
+        let mut state = win.state.borrow_mut();
+        state.app.pump();
+        assert_eq!(
+            state.app.target,
+            Some(crate::preview::Seek { at: 6., end: true })
+        );
+        if state.app.still.is_some() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    {
+        let mut state = win.state.borrow_mut();
+        let s = &mut *state;
+        assert_eq!(s.app.frame.as_ref().unwrap().w, 640);
+        let last = s.app.still.as_ref().unwrap().as_ref().unwrap();
+        let reference = crate::process::command("ffmpeg")
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                "5.96",
+                "-i",
+                &link,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=640:360,format=bgra",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(reference.status.success());
+        assert!(
+            last.pixels == reference.stdout,
+            "end preview should be the last included frame"
+        );
+        let mut c = Canvas::new(1024, 740, 96);
+        s.app.settings.folder = PathBuf::from("Downloads");
+        view::render(&mut c, &mut s.ui, &s.app);
+        c.save("target/quick-qa/film.png");
+        s.app.inspect(&link.replace("synthetic.mp4", "playlist"));
+    }
+    wait_until(&win, |a| !a.loading);
+    {
+        let mut state = win.state.borrow_mut();
+        let s = &mut *state;
+        assert_eq!(s.app.queue.len(), 2);
+        assert!(
+            s.app
+                .queue
+                .iter()
+                .all(|r| r.media.as_ref().is_some_and(|m| m.details.size.is_some()))
+        );
+        let mut c = Canvas::new(1024, 740, 96);
+        view::render(&mut c, &mut s.ui, &s.app);
+        c.save("target/quick-qa/queue.png");
+        s.app.settings.folder = tmp.path().to_owned();
+        s.activate(Download);
+    }
+    wait_until(&win, |a| !a.busy);
+    let s = win.state.borrow();
+    assert!(
+        s.app
+            .queue
+            .iter()
+            .all(|r| r.saved.as_ref().is_some_and(|p| p.is_file()))
+    );
+    assert_ne!(s.app.queue[0].saved, s.app.queue[1].saved);
 }

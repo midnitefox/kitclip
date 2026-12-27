@@ -38,6 +38,7 @@ const PICK: u32 = WM_APP + 13;
 const REICON: u32 = WM_APP + 14;
 const OPEN_VIDEO: u32 = WM_APP + 15;
 const STILL: usize = 4;
+const ACTIVITY: usize = 5;
 const SLIDE: usize = 1;
 const TYPING: usize = 2;
 const UPDATES: usize = 3;
@@ -374,6 +375,12 @@ impl State {
         self.seek_marker(first);
     }
     fn seek_marker(&mut self, first: bool) {
+        // A live hover seek also supplies the main still. Avoid two
+        // concurrent decodes while dragging a local marker.
+        if self.app.target.is_some() {
+            self.still = None;
+            return;
+        }
         if self.app.local.is_some() && self.app.media.is_some() && !self.app.busy {
             // Debounce drag input, so a seek doesn't spawn one decoder per pixel.
             let at = if first {
@@ -522,7 +529,33 @@ impl State {
                 self.ui.menu = None;
                 a.toggle_h3();
             }
-            Video | Audio if !a.busy => a.audio = id == Audio,
+            Video | Audio | Transcript | Instrumental if !a.busy => {
+                use crate::media::tools::Extra;
+                a.audio = id != Video;
+                a.extra = match id {
+                    Transcript => Extra::Transcript,
+                    Instrumental if a.extra != Extra::Instrumental => Extra::Instrumental,
+                    _ => Extra::Off,
+                };
+                if a.extra != Extra::Off {
+                    a.audio_container = crate::media::Container::Auto;
+                    let mb = a.extra.needed();
+                    a.note(if mb>0{format!("First use downloads {mb} MB of offline tools. Audio stays on this PC.")}else{"Audio is processed locally on this PC.".into()},false)
+                } else if !a.loading {
+                    a.note("Format updated.", false)
+                }
+            }
+            Replay => {
+                a.jump();
+                self.seek_marker(true)
+            }
+            Page(forward) => {
+                self.ui.row = if forward {
+                    self.ui.row.saturating_add(self.ui.page)
+                } else {
+                    self.ui.row.saturating_sub(self.ui.page)
+                };
+            }
             Select(kind) => self.ui.menu = Some((kind, a.choices(kind).1)),
             Item(i) => {
                 if let Some((kind, _)) = self.ui.menu.take() {
@@ -587,7 +620,10 @@ impl State {
             }
             Handle(first) => {
                 let b = self.ui.track;
-                self.range(first, (x - b.x) as f64 * self.app.duration() / b.w as f64);
+                self.range(
+                    first,
+                    (x - b.x) as f64 * self.app.duration() / b.w as f64 - self.ui.grab_offset,
+                );
             }
             Scroll => {
                 let b = self.ui.scroll_area;
@@ -619,7 +655,12 @@ impl State {
                         (a.to - a.from) / 2.
                     };
                 hit = MoveRange;
-            } else if hit == Track || matches!(hit, Handle(_)) {
+            } else if let Handle(first) = hit {
+                let t = self.ui.track;
+                let marker = if first { self.app.from } else { self.app.to };
+                self.ui.grab_offset = (x - t.x) as f64 * self.app.duration() / t.w as f64 - marker;
+            } else if hit == Track {
+                self.ui.grab_offset = 0.;
                 let t = self.ui.track;
                 let a = &self.app;
                 let value = (x - t.x) as f64 / t.w as f64 * a.duration();
@@ -639,7 +680,7 @@ impl State {
             }
             self.drag(x, y);
         } else if matches!(msg, WM_LBUTTONUP | WM_NCLBUTTONUP) {
-            if self.ui.down == MoveRange {
+            if matches!(self.ui.down, MoveRange | Handle(_)) {
                 self.drag(x, y);
             }
             let pressed = std::mem::take(&mut self.ui.down);
@@ -675,10 +716,34 @@ impl State {
             }
             if self.ui.down != Blank {
                 self.drag(x, y)
-            } else if self.ui.hover == hit {
+            } else if self.ui.hover == hit && !matches!(hit, Track | Handle(_) | MoveRange) {
                 return;
             }
         }
+        let a = &mut self.app;
+        let t = self.ui.track;
+        let hover = if matches!(self.ui.down, Handle(_) | MoveRange) {
+            self.ui.down
+        } else {
+            hit
+        };
+        let seek = match hover {
+            Handle(true) | MoveRange => Some(crate::preview::Seek {
+                at: a.from,
+                end: false,
+            }),
+            Handle(false) => Some(crate::preview::Seek {
+                at: a.to,
+                end: true,
+            }),
+            Track if t.w > 0 => {
+                let at = ((x - t.x) as f64 * a.duration() / t.w as f64).clamp(0., a.duration());
+                let end = at >= a.duration();
+                Some(crate::preview::Seek { at, end })
+            }
+            _ => None,
+        };
+        a.hover(seek);
         self.ui.hover = hit;
         redraw(self.hwnd);
     }
@@ -688,6 +753,13 @@ impl State {
             let next =
                 (i as i32 + delta.signum()).clamp(0, self.app.choices(kind).0.len() as i32 - 1);
             self.ui.menu = Some((kind, next as usize));
+        } else if !self.ui.modal && !self.app.queue.is_empty() && !self.ui.advanced {
+            let max = self.app.queue.len().saturating_sub(self.ui.page);
+            self.ui.row = self
+                .ui
+                .row
+                .saturating_add_signed(delta.signum() as isize)
+                .min(max);
         } else if self.ui.advanced && !self.ui.modal {
             self.ui.scroll = (self.ui.scroll + delta).clamp(0, self.ui.max_scroll);
         }
@@ -954,6 +1026,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                     s.ui.hover = Blank;
+                    s.app.hover(None);
                     redraw(hwnd);
                     return 0;
                 }
@@ -1020,6 +1093,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     KillTimer(hwnd, TYPING);
                     if s.ui.active == Some(Link) && crate::model::pasted(&s.value()).is_some() {
                         s.end_edit(true);
+                        redraw(hwnd)
+                    }
+                    return 0;
+                }
+                WM_TIMER if w == ACTIVITY => {
+                    if s.app.loading || s.app.busy {
                         redraw(hwnd)
                     }
                     return 0;
@@ -1207,6 +1286,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ShowWindow(window.hwnd, SW_SHOW);
         UpdateWindow(window.hwnd);
         window.state.borrow_mut().app.schedule_update();
+        if window.state.borrow().app.local.is_none() && window.state.borrow().app.updating.is_none()
+        {
+            window.state.borrow_mut().app.warm = Some(crate::media::source::warm());
+        }
+        SetTimer(window.hwnd, ACTIVITY, 350, None);
         SetTimer(window.hwnd, UPDATES, 60_000, None);
         let mut msg = MSG::default();
         loop {

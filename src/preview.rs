@@ -41,6 +41,7 @@ impl Frame {
         (x, y, right + 1 - x, bottom + 1 - y)
     }
 }
+#[derive(Clone)]
 pub enum Input {
     Url(String),
     File(std::path::PathBuf),
@@ -144,13 +145,28 @@ impl Drop for Wave {
 
 pub fn start(req: Request, stop: Arc<AtomicBool>, sink: Notify) {
     thread::spawn(move || {
-        let ok = decode(&req, &stop, &sink).unwrap_or(false);
+        let ok = decode(&req, &stop, false, false, |f| sink.frame(req.id, f)).unwrap_or(false);
         if req.play && !stop.load(Ordering::Relaxed) {
             sink.send(Event::Stopped(req.id, ok))
         }
     });
 }
-fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
+fn decode(
+    req: &Request,
+    stop: &AtomicBool,
+    small: bool,
+    last: bool,
+    frame_out: impl Fn(Frame) + Send,
+) -> Option<bool> {
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    let (w, h) = if small { (160, 90) } else { (640, 360) };
+    let seek = if last {
+        (req.start - 0.6).max(0.)
+    } else {
+        req.start
+    };
     let mut cmd = process::command("ffmpeg").ok()?;
     cmd.args([
         "-nostdin",
@@ -175,8 +191,8 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
     if req.play {
         cmd.arg("-re");
     }
-    if req.start > 0. {
-        cmd.args(["-ss", &req.start.to_string()]);
+    if seek > 0. {
+        cmd.args(["-ss", &seek.to_string()]);
     }
     if req.play && req.end > req.start {
         cmd.args(["-t", &(req.end - req.start).to_string()]);
@@ -190,6 +206,14 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
         if !req.play {
             cmd.args(["-frames:v", "1"]);
         }
+        // End is exclusive. Decode a short window and keep the final
+        // included frame, even when the marker falls between two frames.
+        let trim = if last {
+            format!("settb=AVTB,trim=end={:.8},", req.start - seek)
+        } else {
+            String::new()
+        };
+        let reverse = if last { ",reverse" } else { "" };
         cmd.args([
             "-map",
             if matches!(&req.input, Input::File(_)) {
@@ -201,7 +225,7 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
             "-vf",
             // Reserve zero alpha for our padding so transparent source pixels
             // can never be mistaken for borders when the picture turns.
-            "scale=640:360:force_original_aspect_ratio=decrease:reset_sar=1,format=bgra,lutrgb=a=255,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black@0",
+            &format!("{trim}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,format=bgra,lutrgb=a=255,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0{reverse}"),
             "-pix_fmt",
             "bgra",
             "-threads",
@@ -241,17 +265,17 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
             let mut n = 0;
             if !req.audio_only {
                 while !stop.load(Ordering::Relaxed) {
-                    let mut pixels = vec![0u8; 640 * 360 * 4];
+                    let mut pixels = vec![0u8; (w * h * 4) as usize];
                     if output.read_exact(&mut pixels).is_err() {
                         break;
                     }
                     let frame = Frame {
                         pixels,
-                        w: 640,
-                        h: 360,
+                        w,
+                        h,
                         at: req.play.then_some(req.start + n as f64 / 24.),
                     };
-                    sink.frame(req.id, frame);
+                    frame_out(frame);
                     n += 1;
                 }
             }
@@ -272,4 +296,99 @@ fn decode(req: &Request, stop: &AtomicBool, sink: &Notify) -> Option<bool> {
         if req.audio_only { audio } else { video }
     });
     Some(ok)
+}
+
+pub const CELLS: usize = 12;
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Seek {
+    pub at: f64,
+    pub end: bool,
+}
+
+pub struct Film {
+    tx: std::sync::mpsc::Sender<Seek>,
+    interrupt: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+}
+impl Drop for Film {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.interrupt.store(true, Ordering::SeqCst);
+    }
+}
+impl Film {
+    pub fn seek(&self, seek: Seek) {
+        let _ = self.tx.send(seek);
+        self.interrupt.store(true, Ordering::SeqCst);
+    }
+    pub fn new(input: Input, d: f64, sink: Notify, missing: Vec<usize>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Seek>();
+        let film = Self {
+            tx,
+            interrupt: Arc::default(),
+            stopped: Arc::default(),
+        };
+        let stop = film.interrupt.clone();
+        let stopped = film.stopped.clone();
+        thread::spawn(move || {
+            let mut cells = missing.into_iter().peekable();
+            let mut failed = 0;
+            let mut req = Request {
+                input,
+                play: false,
+                audio: false,
+                audio_only: false,
+                start: 0.,
+                end: d,
+                id: 0,
+            };
+            loop {
+                stop.store(false, Ordering::SeqCst);
+                if stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                let next = if failed >= 2 || cells.peek().is_none() {
+                    match rx.recv() {
+                        Ok(s) => Some(s),
+                        Err(_) => return,
+                    }
+                } else {
+                    rx.try_recv().ok()
+                };
+                if let Some(mut target) = next {
+                    while let Ok(new) = rx.recv_timeout(Duration::from_millis(80)) {
+                        target = new
+                    }
+                    stop.store(false, Ordering::SeqCst);
+                    if stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Ok(new) = rx.try_recv() {
+                        target = new;
+                    }
+                    req.start = target.at;
+                    let ok = decode(&req, &stop, false, target.end, |f| {
+                        sink.send(Event::Still(target, Some(f)))
+                    });
+                    if ok != Some(true) && !stop.load(Ordering::SeqCst) {
+                        sink.send(Event::Still(target, None))
+                    }
+                } else if let Some(&i) = cells.peek() {
+                    req.start = d * (i as f64 + 0.5) / CELLS as f64;
+                    // The first sample can double as the main poster when a
+                    // source supplies no artwork. Keep that sample sharp.
+                    let ok = decode(&req, &stop, i != 0, false, |f| sink.send(Event::Tile(i, f)));
+                    if !stop.load(Ordering::SeqCst) {
+                        cells.next();
+                        if ok == Some(true) {
+                            failed = 0
+                        } else {
+                            failed += 1
+                        }
+                    }
+                }
+            }
+        });
+        film
+    }
 }

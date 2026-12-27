@@ -44,8 +44,8 @@ After loading a local file or a link, select **H3** in the options panel. Choose
 
 ### Online media
 
-1. Click **Paste link** or press **Ctrl+V**. Kitclip finds the first web link in shared text and asks yt-dlp to identify the site. Press **Ctrl+L** to edit the link.
-2. Choose Video or Audio, select a quality and check **Save to**.
+1. Click **Paste link** or press **Ctrl+V**. Paste one link, several links separated by spaces or new lines, or a playlist. Review the queue and size estimates before selecting **Download all**. Press **Ctrl+L** to edit the link.
+2. Choose **Video**, **Audio** or **Transcript** and check **Save to**. Video lists the source resolutions, including 4320p (8K) where available.
 3. Keep the full timeline selected for the entire recording. For a clip, drag the two markers or type times in seconds, `mm:ss.xx` or `hh:mm:ss.xx`. **Reset** restores the full range.
 4. Click **Download**. Use **Show in folder** to find the result. Existing files are kept and duplicate names receive a number.
 
@@ -75,7 +75,11 @@ Open **Advanced options** below Quality. Scroll inside the panel and press **Esc
 
 Kitclip reads the clipboard when you paste. Inspecting a link contacts the source. The app uses [yt-dlp's extractors](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), including YouTube, Facebook, Instagram, TikTok and X. It ignores external yt-dlp configuration and does not import browser cookies. Specific posts may require sign-in or be unavailable. Save only media you have permission to use.
 
-Each download handles one item. A playlist alone selects its first entry. Live and upcoming streams are unsupported. Trimming requires a known duration. Preview availability and sound depend on the streams the source provides. A download may work even when a preview is unavailable.
+The Windows queue handles one full file at a time. Cancel keeps completed files. Sizes marked ≈ are estimates and unavailable sizes are excluded from the total. For a clip, paste a single video. Hover the timeline to inspect a frame, or point to a handle for the first or last included frame. **Most replayed** centers your selection on the source’s replay peak when available. A full selection starts with up to 30 seconds.
+
+**Transcript** produces a plain text file. **Audio → Remove vocals** produces a 192 kbps instrumental MP3. On first use Kitclip fetches a verified [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runtime (16 MB) and either Whisper Tiny (117 MB) or Spleeter (36 MB) into the portable folder. The tools process audio locally. Speech recognition and vocal separation are approximate. Review the result, particularly around pauses or overlapping voices.
+
+Live and upcoming streams are unsupported. Trimming requires a known duration. Preview availability and sound depend on the streams the source provides. A download may work even when a preview is unavailable.
 
 ## Development
 

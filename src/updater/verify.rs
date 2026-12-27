@@ -53,7 +53,7 @@ fn hash<const N: usize>(mut data: impl Read) -> Result<[u8; N], String> {
         Ok(out)
     }
 }
-pub(super) fn digest(path: &Path) -> Result<String, String> {
+pub(crate) fn digest(path: &Path) -> Result<String, String> {
     let bytes = hash::<32>(File::open(path).map_err(|_| BAD)?)?;
     Ok(bytes.iter().map(|x| format!("{x:02x}")).collect())
 }

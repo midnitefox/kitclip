@@ -93,6 +93,10 @@ pub fn inspect(path: &Path, stop: &AtomicBool) -> Result<Media, String> {
     let silent = !streams.iter().any(|s| s["codec_type"] == "audio");
     Ok(Media {
         url: String::new(),
+        details: super::source::Details {
+            size: path.metadata().ok().map(|m| m.len()),
+            ..Default::default()
+        },
         title,
         source: "Local video".into(),
         creator: format!(
@@ -124,7 +128,8 @@ pub fn export(
     stop: &AtomicBool,
     mut progress: impl FnMut(f64) + Send,
 ) -> Result<PathBuf, String> {
-    if !path.is_file() {
+    let remote = media.details.direct;
+    if !remote && !path.is_file() {
         return Err("The original video is no longer available.".into());
     }
     if opts.advanced.h3.is_some() {
@@ -159,11 +164,25 @@ pub fn export(
         "-filter_threads",
         "1",
     ]);
-    input(&mut cmd);
+    if remote {
+        cmd.args([
+            "-protocol_whitelist",
+            "http,https,tcp,tls",
+            "-rw_timeout",
+            "15000000",
+        ]);
+    } else {
+        input(&mut cmd);
+    }
     if let Some(range) = opts.clip {
         cmd.args(["-ss", &format!("{:.6}", range.start)]);
     }
-    cmd.arg("-i").arg(path);
+    cmd.arg("-i");
+    if remote {
+        cmd.arg(&media.url);
+    } else {
+        cmd.arg(path);
+    }
     let length = if let Some(range) = opts.clip {
         let length = range.end - range.start;
         cmd.args(["-t", &format!("{length:.6}")]);
@@ -177,13 +196,20 @@ pub fn export(
         "-map_chapters",
         "-1",
     ]);
-    let copy = opts.format == Format::Video && opts.advanced.fast_cut;
+    if remote && opts.advanced.metadata {
+        cmd.args(["-metadata", &format!("title={}", media.title)]);
+    }
+    let copy =
+        opts.format == Format::Video && (opts.advanced.fast_cut || (remote && opts.clip.is_none()));
     let ext = match opts.format {
         Format::Video => {
             cmd.args(["-map", "0:V:0", "-map", "0:a?"]);
             if copy {
                 // Preserve compressed packets, including the leading keyframe.
-                cmd.args(["-c", "copy", "-avoid_negative_ts", "make_zero"]);
+                cmd.args(["-c", "copy"]);
+                if opts.clip.is_some() {
+                    cmd.args(["-avoid_negative_ts", "make_zero"]);
+                }
             } else {
                 cmd.args([
                     "-vf",

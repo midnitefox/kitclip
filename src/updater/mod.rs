@@ -1,5 +1,6 @@
 //! Download only verified yt-dlp Windows builds. Never replace a PATH installation.
 mod verify;
+pub(crate) use verify::digest;
 
 use crate::process;
 use serde::{Deserialize, Serialize};
@@ -96,7 +97,7 @@ fn version(s: &str) -> Option<[u32; 4]> {
     (result[0] >= 2023 && (1..=12).contains(&result[1]) && (1..=31).contains(&result[2]))
         .then_some(result)
 }
-fn command(path: &Path) -> Command {
+pub(crate) fn command(path: &Path) -> Command {
     let mut c = Command::new(path);
     c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
         .stdin(Stdio::null())
@@ -115,17 +116,10 @@ fn probe(path: &Path, stop: &AtomicBool) -> Result<String, String> {
     version(&output).ok_or(INVALID)?;
     Ok(output)
 }
-fn get(url: &str, file: &Path, max: u64, stop: &AtomicBool) -> Result<(), String> {
+pub(crate) fn get(url: &str, file: &Path, max: u64, stop: &AtomicBool) -> Result<(), String> {
     // Use the Windows copy of curl, with its configuration disabled. No pasted link
     // or media data is sent to GitHub. Only fixed repositories and numeric tags.
-    let mut system = [0u16; 512];
-    let size = unsafe {
-        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(system.as_mut_ptr(), 512)
-    };
-    if size == 0 || size >= 512 {
-        return Err(NETWORK.into());
-    }
-    let curl = PathBuf::from(String::from_utf16_lossy(&system[..size as usize])).join("curl.exe");
+    let curl = system_tool("curl.exe")?;
     let mut cmd = command(&curl);
     cmd.args([
         "-q",
@@ -157,6 +151,16 @@ fn get(url: &str, file: &Path, max: u64, stop: &AtomicBool) -> Result<(), String
         return Err(INVALID.into());
     }
     Ok(())
+}
+pub(crate) fn system_tool(name: &str) -> Result<PathBuf, String> {
+    let mut system = [0u16; 512];
+    let size = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(system.as_mut_ptr(), 512)
+    };
+    if size == 0 || size >= 512 {
+        return Err(NETWORK.into());
+    }
+    Ok(PathBuf::from(String::from_utf16_lossy(&system[..size as usize])).join(name))
 }
 fn bytes(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|_| NETWORK.to_owned())

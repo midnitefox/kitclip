@@ -16,7 +16,14 @@ const make = spawnSync(generator, ['-loglevel','error','-f','lavfi','-i','testsr
 if (make.status!==0) throw Error('FFmpeg could not make the fixture');
 const size = fs.statSync(file).size;
 const server = http.createServer((req,res)=>{
-  if (req.url!=='/synthetic.mp4') {res.writeHead(404).end();return;}
+  if (req.url==='/playlist') {
+    const host='http://127.0.0.1:'+server.address().port;
+    const items=[1,2].map(n=>'<item><title>Pattern '+n+'</title><enclosure url="'+host+'/synthetic.mp4?id='+n+'" type="video/mp4" length="'+size+'"/></item>');
+    res.writeHead(200,{'Content-Type':'application/rss+xml'});
+    res.end('<?xml version="1.0"?><rss version="2.0"><channel><title>Patterns</title>'+items.join('')+'</channel></rss>');
+    return;
+  }
+  if (!['/synthetic.mp4','/synthetic','/slow.mp4'].includes(req.url.split('?')[0])) {res.writeHead(404).end();return;}
   const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)/);
   const start = +(range?.[1] || 0), end = +(range?.[2] || (size-1));
   if (start>=size) {res.writeHead(416).end();return;}
@@ -24,6 +31,7 @@ const server = http.createServer((req,res)=>{
   if(range) headers['Content-Range']='bytes '+start+'-'+end+'/'+size;
   res.writeHead(range?206:200,headers);
   if (req.method==='HEAD') res.end();
+  else if (req.url==='/slow.mp4') setTimeout(()=>{if(!res.destroyed)fs.createReadStream(file,{start,end}).pipe(res);},450);
   else fs.createReadStream(file,{start,end}).pipe(res);
 });
 server.listen(0,'127.0.0.1',()=>{

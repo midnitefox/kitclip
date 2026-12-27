@@ -1,5 +1,6 @@
 use crate::{
-    AtomicBool, Settings,
+    AtomicBool, Settings, batch,
+    media::tools::Extra,
     media::{self, Advanced, Container, Format, Media, Options, Range},
     preview,
     updater::{self, Report, Request},
@@ -36,7 +37,15 @@ pub enum Field {
 pub enum Event {
     Loaded(Result<Media, String>),
     Update(Request, Result<Report, String>),
-    Progress(f64),
+    Progress(media::Status),
+    List(Vec<String>),
+    Scanned(usize, Result<Media, String>),
+    ScanDone(Result<(), String>),
+    Current(usize),
+    Complete(usize, Result<PathBuf, String>),
+    BatchDone,
+    Tile(usize, preview::Frame),
+    Still(preview::Seek, Option<preview::Frame>),
     Finished(Result<PathBuf, String>),
     FrameReady,
     Stopped(u64, bool),
@@ -95,6 +104,15 @@ pub struct App {
     pub loading: bool,
     pub saved: Option<PathBuf>,
     pub progress: f64,
+    pub started: std::time::Instant,
+    pub warm: Option<media::source::Warm>,
+    pub queue: Vec<batch::Row>,
+    pub current: Option<usize>,
+    pub extra: Extra,
+    pub tiles: [Option<preview::Frame>; preview::CELLS],
+    pub target: Option<preview::Seek>,
+    pub still: Option<Option<preview::Frame>>,
+    film: Option<preview::Film>,
     pub from: f64,
     pub to: f64,
     pub audio: bool,
@@ -135,6 +153,15 @@ impl App {
             loading: false,
             saved: None,
             progress: 0.,
+            started: std::time::Instant::now(),
+            warm: None,
+            queue: vec![],
+            current: None,
+            extra: Extra::Off,
+            tiles: Default::default(),
+            target: None,
+            still: None,
+            film: None,
             from: 0.,
             to: 0.,
             audio: false,
@@ -189,8 +216,10 @@ impl App {
             self.stop_preview();
             self.busy = true;
             self.progress = 0.;
+            self.started = std::time::Instant::now();
             self.note("Checking yt-dlp before retrying…", false);
         }
+        self.warm = None;
         self.updating = Some(request);
         self.update_note = match request {
             Request::Rollback => "Restoring previous version…",
@@ -395,6 +424,12 @@ impl App {
         }
         self.position = self.from;
         self.frame.take_if(|f| f.at.is_some());
+        if self.target.is_some() {
+            self.hover(Some(preview::Seek {
+                at: if first { self.from } else { self.to },
+                end: !first,
+            }));
+        }
         self.note(
             if self.locked_length().is_some() {
                 "Drag anywhere on the timeline. Click the selected length to unlock."
@@ -516,6 +551,15 @@ impl App {
             }
         }
     }
+    pub fn estimate(&self, m: &Media, opts: &Options) -> Option<u64> {
+        match self.extra {
+            Extra::Transcript => None,
+            Extra::Instrumental => {
+                Some((opts.clip.map(|r| r.end - r.start).or(m.duration)? * 24000.) as u64)
+            }
+            _ => m.estimate(opts),
+        }
+    }
     pub fn options(&self) -> Options {
         if self.h3() {
             return Options {
@@ -569,6 +613,13 @@ impl App {
         self.cancel();
         self.stop_preview();
         self.sink.id += 1;
+        self.queue.clear();
+        self.current = None;
+        self.film = None;
+        self.target = None;
+        self.still = None;
+        self.tiles = Default::default();
+        self.extra = Extra::Off;
         self.frame = None;
         self.position = 0.;
         self.loading = false;
@@ -589,10 +640,27 @@ impl App {
         if self.busy {
             return;
         }
-        let Some(url) = pasted(input) else {
+        let links = batch::links(input);
+        let Some(url) = links.first().cloned() else {
             self.note("Paste a video or audio link.", true);
             return;
         };
+        if links.len() > 1 || batch::playlist(&url) {
+            self.clear();
+            self.url = links.join(" ");
+            self.started = std::time::Instant::now();
+            self.loading = true;
+            self.note("Reading playlist and checking sizes…", false);
+            self.stop = Arc::default();
+            let stop = self.stop.clone();
+            let sink = self.sink.clone();
+            thread::spawn(move || sink.send(Event::ScanDone(batch::scan(links, &stop, &sink))));
+            return;
+        }
+        if self.url == url && self.media.is_some() && !self.error {
+            self.note("Already loaded. Your selection is unchanged.", false);
+            return;
+        }
         if self.url == url && self.loading {
             return;
         }
@@ -610,6 +678,12 @@ impl App {
         self.begin_load();
     }
     fn begin_load(&mut self) {
+        self.started = std::time::Instant::now();
+        let warm = if self.local.is_none() && !media::source::direct(&self.url) {
+            self.warm.take()
+        } else {
+            None
+        };
         self.loading = true;
         let local = self.local.clone();
         let url = self.url.clone();
@@ -627,7 +701,7 @@ impl App {
         thread::spawn(move || {
             let result = match local {
                 Some(path) => media::local::inspect(&path, &stop),
-                None => media::inspect(&url, &stop),
+                None => media::source::lookup(&url, &stop, warm),
             };
             if !stop.load(Ordering::Relaxed) {
                 sink.send(Event::Loaded(result))
@@ -642,31 +716,147 @@ impl App {
             return;
         };
         self.stop_preview();
+        self.warm = None;
+        self.film = None;
+        self.target = None;
+        self.still = None;
         self.saved = None;
         self.busy = true;
+        self.started = std::time::Instant::now();
         self.progress = 0.;
         let local = self.local.clone();
         self.note(
             if local.is_some() {
-                "Preparing export…"
+                "Opening video…"
             } else {
-                "Preparing download…"
+                "Connecting to source…"
             },
             false,
         );
         let opts = self.options();
+        let extra = if self.h3() { Extra::Off } else { self.extra };
         let folder = self.settings.folder.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
         let sink = self.sink.clone();
+        let pending = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.saved.is_none())
+            .filter_map(|(i, row)| Some((i, row.media.clone()?)))
+            .collect::<Vec<_>>();
+        let batch = !self.queue.is_empty();
         thread::spawn(move || {
-            let progress = |p| sink.send(Event::Progress(p));
-            let res = match local {
-                Some(path) => media::local::export(&path, &source, opts, &folder, &stop, progress),
-                None => media::download(&source, opts, &folder, &stop, progress),
+            let save = |m: &Media, options: Options| {
+                let progress = |p| sink.send(Event::Progress(p));
+                if extra != Extra::Off {
+                    return media::tools::save(
+                        extra,
+                        local.as_deref(),
+                        m,
+                        options,
+                        &folder,
+                        &stop,
+                        progress,
+                    );
+                }
+                match &local {
+                    Some(path) => media::local::export(path, m, options, &folder, &stop, |p| {
+                        progress(media::Status::percent(
+                            if opts.advanced.h3.is_some() {
+                                "Encoding H3 video"
+                            } else {
+                                "Saving"
+                            },
+                            p,
+                        ))
+                    }),
+                    None => media::download(m, options, &folder, &stop, progress),
+                }
             };
-            sink.send(Event::Finished(res))
+            if batch {
+                for (i, m) in pending {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    sink.send(Event::Current(i));
+                    let res = save(&m, batch::options(&m, &opts));
+                    sink.send(Event::Complete(i, res));
+                }
+                sink.send(Event::BatchDone);
+            } else {
+                sink.send(Event::Finished(save(&source, opts.clone())))
+            }
         });
+    }
+    pub fn start_film(&mut self) {
+        let Some(m) = &self.media else { return };
+        if self.film.is_some()
+            || self.busy
+            || m.audio_only
+            || self.duration() <= 0.
+            || !self.queue.is_empty()
+        {
+            return;
+        }
+        let Some(input) = self
+            .local
+            .clone()
+            .map(preview::Input::File)
+            .or_else(|| m.preview.clone().map(preview::Input::Url))
+        else {
+            return;
+        };
+        let missing = self
+            .tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| f.is_none().then_some(i))
+            .collect();
+        self.film = Some(preview::Film::new(
+            input,
+            self.duration(),
+            self.sink.clone(),
+            missing,
+        ));
+    }
+    pub fn hover(&mut self, seek: Option<preview::Seek>) {
+        if self.target == seek {
+            return;
+        }
+        self.target = None;
+        self.still = None;
+        if let (Some(target), Some(film)) = (seek, &self.film) {
+            self.target = Some(target);
+            film.seek(target)
+        }
+    }
+    pub fn jump(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(peak) = self.media.as_ref().and_then(Media::peak) else {
+            return;
+        };
+        let len = if self.clipped() || self.h3() {
+            self.to - self.from
+        } else {
+            self.duration().min(30.)
+        };
+        let start = (peak - len * 0.5).clamp(0., (self.duration() - len).max(0.));
+        if self.h3() && self.locked_length().is_none() {
+            self.from = start;
+            self.set_range(false, start + len);
+        } else if self.locked_length().is_some() {
+            self.set_range(true, start)
+        } else {
+            self.to = self.duration();
+            self.set_range(true, start);
+            self.set_range(false, start + len);
+        }
+        self.position = self.from;
+        self.note("Most replayed section selected.", false);
     }
     pub fn stop_preview(&mut self) {
         self.player.store(true, Ordering::Relaxed);
@@ -717,6 +907,7 @@ impl App {
                     match result {
                         Ok(m) => {
                             if m.silent {
+                                self.extra = Extra::Off;
                                 self.audio = false
                             } else if m.audio_only {
                                 self.audio = true
@@ -733,18 +924,26 @@ impl App {
                                 },
                                 false,
                             );
-                            self.preview(false);
+                            if self.local.is_some()
+                                || self.media.as_ref().is_some_and(|m| m.thumbnail.is_some())
+                            {
+                                self.preview(false);
+                            }
+                            self.start_film();
                         }
                         Err(e) => self.note(e, true),
                     }
                 }
                 Event::Finished(result) => {
                     self.busy = false;
+                    self.start_film();
                     match result {
                         Ok(p) => {
                             self.note(
                                 format!(
-                                    "Saved {}",
+                                    "Saved  ·  {}  ·  {:.1}s  ·  {}",
+                                    media::source::size(p.metadata().map_or(0, |m| m.len())),
+                                    self.started.elapsed().as_secs_f64(),
                                     p.file_name().unwrap_or_default().to_string_lossy()
                                 ),
                                 false,
@@ -762,16 +961,111 @@ impl App {
                         Err(e) => self.note(e, true),
                     }
                 }
-                Event::Progress(p) if self.busy => {
-                    self.progress = p;
-                    let action = if self.h3() {
-                        "Preparing H3 video"
-                    } else if self.local.is_some() {
-                        "Saving"
+                Event::Progress(media::Status(label, p))
+                    if self.busy && !self.stop.load(Ordering::Relaxed) =>
+                {
+                    self.progress = p.unwrap_or_default();
+                    if let Some(i) = self.current {
+                        self.note(
+                            format!("{} of {}  ·  {label}", i + 1, self.queue.len()),
+                            false,
+                        )
                     } else {
-                        "Downloading"
-                    };
-                    self.note(format!("{action}… {p:.0}%"), false);
+                        self.note(label, false)
+                    }
+                }
+                Event::Tile(i, f) if !self.busy => {
+                    if self.frame.is_none() && i == 0 && !self.playing {
+                        self.frame = Some(preview::Frame {
+                            w: f.w,
+                            h: f.h,
+                            pixels: f.pixels.clone(),
+                            at: None,
+                        })
+                    }
+                    self.tiles[i] = Some(f);
+                }
+                Event::Still(s, f) if self.target == Some(s) => {
+                    if !self.playing
+                        && (if s.end { self.to } else { self.from }) == s.at
+                        && let Some(frame) = &f
+                    {
+                        self.frame = Some(preview::Frame {
+                            w: frame.w,
+                            h: frame.h,
+                            pixels: frame.pixels.clone(),
+                            at: None,
+                        });
+                    }
+                    self.still = Some(f);
+                }
+                Event::List(links) => self.queue = links.into_iter().map(batch::Row::new).collect(),
+                Event::Scanned(i, result) => {
+                    let row = &mut self.queue[i];
+                    match result {
+                        Ok(m) => row.media = Some(m),
+                        Err(e) => row.error = Some(e),
+                    }
+                    self.note(
+                        format!("Checking sizes  ·  {} of {}", i + 1, self.queue.len()),
+                        false,
+                    );
+                }
+                Event::ScanDone(result) => {
+                    self.loading = false;
+                    self.media = self
+                        .queue
+                        .iter()
+                        .filter_map(|r| r.media.as_ref())
+                        .find(|m| !m.audio_only)
+                        .or_else(|| self.queue.iter().find_map(|r| r.media.as_ref()))
+                        .cloned();
+                    if let Some(m) = &self.media {
+                        self.audio = m.audio_only || self.audio;
+                        self.note("Review the queue and file sizes before downloading.", false);
+                    } else {
+                        self.note(
+                            result
+                                .err()
+                                .unwrap_or_else(|| "No playable items found.".into()),
+                            true,
+                        )
+                    }
+                }
+                Event::Current(i) => {
+                    self.current = Some(i);
+                    self.queue[i].error = None;
+                    self.progress = 0.;
+                    self.note(
+                        format!("{} of {}  ·  Opening streams…", i + 1, self.queue.len()),
+                        false,
+                    );
+                }
+                Event::Complete(i, result) => {
+                    let r = &mut self.queue[i];
+                    match result {
+                        Ok(p) => {
+                            r.error = None;
+                            r.bytes = p.metadata().map_or(0, |m| m.len());
+                            r.saved = Some(p.clone());
+                            self.saved = Some(p)
+                        }
+                        Err(e) => r.error = Some(e),
+                    }
+                }
+                Event::BatchDone => {
+                    self.current = None;
+                    self.busy = false;
+                    let count = self.queue.iter().filter(|r| r.saved.is_some()).count();
+                    let canceled = self.stop.load(Ordering::Relaxed);
+                    self.note(
+                        format!(
+                            "{}  ·  {count} of {} saved",
+                            if canceled { "Canceled" } else { "Finished" },
+                            self.queue.len()
+                        ),
+                        false,
+                    );
                 }
                 Event::FrameReady => {
                     let Some((id, seq, frame)) = self.sink.frame.lock().unwrap().take() else {

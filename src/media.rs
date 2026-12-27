@@ -99,10 +99,15 @@ pub fn extractor() -> Result<Command, String> {
         "--no-color",
         "--windows-filenames",
     ]);
-    for (name, engine) in [("qjs", "quickjs"), ("node", "node")] {
-        if let Some(runtime) = tool(name) {
-            cmd.args(["--js-runtimes", &format!("{engine}:{}", runtime.display())]);
-            break;
+    // Use an installed fast JS runtime when present, with bundled
+    // QuickJS remaining available on a clean portable installation.
+    let node = std::env::var_os("ProgramFiles")
+        .map(|p| PathBuf::from(p).join(r"nodejs\node.exe"))
+        .filter(|p| p.is_absolute() && p.is_file())
+        .or_else(|| tool("node"));
+    for (runtime, engine) in [(node, "node"), (tool("qjs"), "quickjs")] {
+        if let Some(path) = runtime {
+            cmd.args(["--js-runtimes", &format!("{engine}:{}", path.display())]);
         }
     }
     if let Some(ffmpeg) = tool("ffmpeg") {
@@ -181,6 +186,12 @@ pub(crate) fn describe(url: String, info: &Value) -> Result<Media, String> {
         .find(|s| !s.is_empty())
         .unwrap_or_default();
     let title = text("title");
+    let mut details = source::Details::parse(info);
+    details.plan = preview_source::Plan::from_info(
+        info,
+        preview.as_deref(),
+        info["duration"].as_f64().unwrap_or_default(),
+    );
     Ok(Media {
         url,
         source,
@@ -202,10 +213,11 @@ pub(crate) fn describe(url: String, info: &Value) -> Result<Media, String> {
             .or_else(|| info["fps"].as_f64())
             .and_then(seconds)
             .map(|fps| 1. / fps),
-        details: source::Details::parse(info),
+        details,
     })
 }
 
+pub mod preview_source;
 pub mod source;
 pub mod tools;
 #[cfg(test)]
@@ -228,7 +240,50 @@ fn validate_clip(media: &Media, range: Range) -> Result<(), String> {
     Ok(())
 }
 
-fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), String> {
+// A driver DLL alone doesn't guarantee a supported GPU or working encoder.
+// Probe once per session on the worker thread; every real encode can still
+// fall back if a driver, surface size or session limit prevents NVENC.
+fn use_nvenc(height: u64, stop: &AtomicBool) -> bool {
+    if !(1080..=4096).contains(&height) || stop.load(Ordering::Relaxed) {
+        return false;
+    }
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READY.get_or_init(|| {
+        if !crate::updater::system_tool("nvEncodeAPI64.dll").is_ok_and(|p| p.is_file()) {
+            return false;
+        }
+        let Ok(mut cmd) = command("ffmpeg") else {
+            return false;
+        };
+        cmd.args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=320x180:rate=24",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            "18",
+            "-b:v",
+            "0",
+            "-f",
+            "null",
+            "-",
+        ]);
+        run(&mut cmd, stop, Some(Duration::from_secs(4)), |_| {}).is_ok()
+    })
+}
+
+fn configure(cmd: &mut Command, media: &Media, opt: &Options, gpu: bool) -> Result<(), String> {
     let height = opt.quality;
     let extra = &opt.advanced;
     if extra.metadata {
@@ -322,7 +377,11 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options) -> Result<(), Stri
             "--downloader-args",
             "ffmpeg_i:-rw_timeout 15000000 -timeout 15000000",
             "--downloader-args",
-            if extra.h3.is_some() {
+            if gpu && (if height>0{height}else{media.heights.first().copied().unwrap_or_default()})>=2160{
+                "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -c:v h264_nvenc -preset p5 -rc vbr -cq 22 -b:v 0 -maxrate:v 14M -bufsize:v 14M -pix_fmt yuv420p"
+            }else if gpu{
+                "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -c:v h264_nvenc -preset p5 -rc vbr -cq 22 -b:v 0 -maxrate:v 6M -bufsize:v 6M -pix_fmt yuv420p"
+            }else if extra.h3.is_some() {
                 "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -preset veryfast -crf 12"
             } else {
                 "ffmpeg_o:-progress pipe:2 -nostats -threads 2"
@@ -472,6 +531,28 @@ fn transfer(raw: &str) -> Option<Status> {
     Some(Status(label, percent))
 }
 
+fn run_info(
+    cmd: &mut Command,
+    info: &str,
+    stop: &AtomicBool,
+    timeout: Option<Duration>,
+    report: impl FnMut(&str) + Send,
+) -> Result<(), String> {
+    if stop.load(Ordering::Relaxed) {
+        return Err("Canceled".into());
+    }
+    cmd.args(["--load-info-json", "-"])
+        .stdin(std::process::Stdio::piped());
+    let (mut child, job) = crate::process::spawn(cmd)?;
+    let mut input = child.stdin.take().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            use std::io::Write;
+            let _ = input.write_all(info.as_bytes());
+        });
+        crate::process::collect(child, job, stop, timeout, report)
+    })
+}
 pub fn download(
     media: &Media,
     opts: Options,
@@ -492,7 +573,54 @@ pub fn download(
         return Err("FFmpeg and ffprobe are required for these download options.".into());
     }
     let mut cmd = ytdlp()?;
-    configure(&mut cmd, media, &opts)?;
+    let chosen = if opts.quality != 0 {
+        opts.quality
+    } else {
+        media.heights.first().copied().unwrap_or_default()
+    };
+    let mut gpu = media.source == "YouTube"
+        && opts.format == Format::Video
+        && opts.clip.is_some()
+        && !opts.advanced.fast_cut
+        && opts.advanced.h3.is_none()
+        && media
+            .details
+            .info
+            .as_ref()
+            .is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(900))
+        && use_nvenc(chosen, stop);
+    configure(&mut cmd, media, &opts, gpu)?;
+    // Reuse a complete, validated muxed file only when it is exactly the
+    // default selection. Never export storyboard pixels or an SD proxy.
+    if let Some(asset) = media.details.plan.ready.get().filter(|v| v.original)
+        && opts.clip.is_some()
+        && opts.format == Format::Video
+        && opts.quality == 0
+        && !opts.advanced.metadata
+        && !opts.advanced.fast_cut
+    {
+        let action = if opts.advanced.h3.is_some() {
+            "Encoding H3 video"
+        } else {
+            "Cutting saved stream"
+        };
+        progress(Status::stage(action));
+        let mut local_source = media.clone();
+        local_source.details.direct = false;
+        local_source.details.local_height = asset.short_side;
+        let res = local::export(
+            &asset.path,
+            &local_source,
+            opts.clone(),
+            folder,
+            stop,
+            |p| progress(Status::percent(action, p)),
+        );
+        if res.is_ok() || stop.load(Ordering::Relaxed) {
+            return res;
+        }
+        progress(Status::stage("Retrying from source…"));
+    }
     // Direct HTTP files need no second extraction. Reuse our precise cut
     // and audio encoder, keeping remote protocol restrictions in force.
     if media.details.direct
@@ -537,7 +665,11 @@ pub fn download(
         cmd.current_dir(stage.path());
         let mut bytes = 0;
         if cached.is_some() {
-            progress(Status::stage("Opening streams…"))
+            progress(Status::stage(if gpu {
+                "Opening streams · NVIDIA"
+            } else {
+                "Opening streams…"
+            }))
         }
         let mut report = |line: &str| {
             if let Some(raw) = line.strip_prefix("STEP ")
@@ -572,22 +704,18 @@ pub fn download(
                 }));
             }
         };
-        if let Some((_, info)) = cached.take() {
-            cmd.args(["--load-info-json", "-"])
-                .stdin(std::process::Stdio::piped());
-            let (mut child, job) = crate::process::spawn(&mut cmd)?;
-            let mut input = child.stdin.take().unwrap();
-            let result = std::thread::scope(|s| {
-                s.spawn(move || {
-                    use std::io::Write;
-                    let _ = input.write_all(info.as_bytes());
-                });
-                crate::process::collect(child, job, stop, None, &mut report)
-            });
+        if let Some((_, info)) = cached {
+            let result = run_info(&mut cmd, info, stop, None, &mut report);
             if result.is_err() && !stop.load(Ordering::Relaxed) {
-                progress(Status::stage("Refreshing stream links…"));
+                if gpu {
+                    gpu = false;
+                    progress(Status::stage("Retrying with CPU encoding…"));
+                } else {
+                    cached = None;
+                    progress(Status::stage("Refreshing stream links…"));
+                }
                 cmd = ytdlp()?;
-                configure(&mut cmd, media, &opts)?;
+                configure(&mut cmd, media, &opts, false)?;
                 // Keep a stale or partial stream out of the fresh retry.
                 cmd.arg("--no-continue").arg("--force-overwrites");
                 saved = None;

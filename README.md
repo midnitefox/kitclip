@@ -77,6 +77,10 @@ Kitclip reads the clipboard when you paste. Inspecting a link contacts the sourc
 
 The Windows queue handles one full file at a time. Cancel keeps completed files. Sizes marked ≈ are estimates and unavailable sizes are excluded from the total. For a clip, paste a single video. Hover the timeline to inspect a frame, or point to a handle for the first or last included frame. **Most replayed** centers your selection on the source’s replay peak when available. A full selection starts with up to 30 seconds.
 
+On Windows, Kitclip uses storyboard images when supplied. For short videos it can fetch a temporary video file of up to 40 MiB as soon as you paste a link. This lets the timeline, playback and exact frame previews share a local file. A preview can also supply a precise cut if it matches the full-quality selection. Switching sources or closing the app releases the temporary file. Hover frames stay in memory for the current video.
+
+Kitclip can use an installed Node.js runtime for link extraction and the bundled QuickJS runtime for portable use. Eligible high-resolution video cuts can use NVIDIA hardware encoding with CPU fallback. Output file sizes can differ by encoder. H3 keeps its fixed frame and encoding settings.
+
 **Transcript** produces a plain text file. **Audio → Remove vocals** produces a 192 kbps instrumental MP3. On first use Kitclip fetches a verified [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runtime (16 MB) and either Whisper Tiny (117 MB) or Spleeter (36 MB) into the portable folder. The tools process audio locally. Speech recognition and vocal separation are approximate. Review the result, particularly around pauses or overlapping voices.
 
 Live and upcoming streams are unsupported. Trimming requires a known duration. Preview availability and sound depend on the streams the source provides. A download may work even when a preview is unavailable.

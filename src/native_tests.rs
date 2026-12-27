@@ -510,6 +510,17 @@ fn fixture_filmstrip_and_queue() {
         let mut state = win.state.borrow_mut();
         let s = &mut *state;
         assert_eq!(s.app.frame.as_ref().unwrap().w, 640);
+        let cached = s
+            .app
+            .media
+            .as_ref()
+            .unwrap()
+            .details
+            .plan
+            .ready
+            .get()
+            .expect("expected a local preview for a small MP4");
+        assert!(cached.path.is_file());
         let last = s.app.still.as_ref().unwrap().as_ref().unwrap();
         let reference = crate::process::command("ffmpeg")
             .unwrap()
@@ -539,7 +550,20 @@ fn fixture_filmstrip_and_queue() {
         s.app.settings.folder = PathBuf::from("Downloads");
         view::render(&mut c, &mut s.ui, &s.app);
         c.save("target/quick-qa/film.png");
+        let at = s.app.target.unwrap();
+        s.app.hover(None);
+        s.app.hover(Some(at));
+        assert!(
+            s.app
+                .still
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_some_and(|f| f.pixels == reference.stdout),
+            "a repeated hover should render synchronously"
+        );
         s.app.inspect(&link.replace("synthetic.mp4", "playlist"));
+        assert!(s.app.still.is_none());
+        assert!(s.app.tiles.iter().all(Option::is_none));
     }
     wait_until(&win, |a| !a.loading);
     {

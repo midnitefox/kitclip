@@ -94,6 +94,7 @@ pub fn inspect(path: &Path, stop: &AtomicBool) -> Result<Media, String> {
     Ok(Media {
         url: String::new(),
         details: super::source::Details {
+            local_height: video["height"].as_u64().unwrap_or_default(),
             size: path.metadata().ok().map(|m| m.len()),
             ..Default::default()
         },
@@ -127,6 +128,33 @@ pub fn export(
     folder: &Path,
     stop: &AtomicBool,
     mut progress: impl FnMut(f64) + Send,
+) -> Result<PathBuf, String> {
+    let height = if media.details.local_height != 0 {
+        media.details.local_height
+    } else {
+        media.heights.first().copied().unwrap_or_default()
+    };
+    if opts.format == Format::Video
+        && !opts.advanced.fast_cut
+        && opts.advanced.h3.is_none()
+        && (!media.details.direct || opts.clip.is_some())
+        && super::use_nvenc(height, stop)
+    {
+        let result = encode(path, media, opts.clone(), folder, stop, &mut progress, true);
+        if result.is_ok() || stop.load(Ordering::Relaxed) {
+            return result;
+        }
+    }
+    encode(path, media, opts, folder, stop, &mut progress, false)
+}
+fn encode(
+    path: &Path,
+    media: &Media,
+    opts: Options,
+    folder: &Path,
+    stop: &AtomicBool,
+    progress: &mut (impl FnMut(f64) + Send),
+    gpu: bool,
 ) -> Result<PathBuf, String> {
     let remote = media.details.direct;
     if !remote && !path.is_file() {
@@ -211,15 +239,24 @@ pub fn export(
                     cmd.args(["-avoid_negative_ts", "make_zero"]);
                 }
             } else {
+                cmd.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
+                if gpu {
+                    cmd.args([
+                        "-c:v",
+                        "h264_nvenc",
+                        "-preset",
+                        "p4",
+                        "-rc",
+                        "vbr",
+                        "-cq",
+                        "18",
+                        "-b:v",
+                        "0",
+                    ]);
+                } else {
+                    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]);
+                }
                 cmd.args([
-                    "-vf",
-                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    "18",
                     "-pix_fmt",
                     "yuv420p",
                     "-threads:v",

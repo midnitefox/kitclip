@@ -310,3 +310,33 @@ fn batch_links_and_replay_selection() {
     assert_eq!(app.to - app.from, 5.);
     assert!(app.from <= 117. && app.to >= 117.);
 }
+
+#[test]
+#[ignore = "synthetic loopback, validates temporary video cleanup"]
+fn fixture_release_preview_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("preferences.json");
+    let mut app = model::App::new(Settings::read(&cfg), cfg);
+    app.inspect(&fixture());
+    let start = std::time::Instant::now();
+    let path = loop {
+        app.pump();
+        if let Some(asset) = app.media.as_ref().and_then(|m| m.details.plan.ready.get()) {
+            break asset.path.clone();
+        }
+        assert!(
+            !app.error && start.elapsed() < Duration::from_secs(8),
+            "{}",
+            app.status
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(path.is_file());
+    app.media.as_mut().unwrap().preview_muted = true;
+    app.preview(true);
+    drop(app);
+    assert!(
+        !path.exists(),
+        "a worker retained the temporary source after exit"
+    );
+}

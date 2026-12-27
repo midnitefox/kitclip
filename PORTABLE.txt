@@ -13,6 +13,13 @@ open Advanced options under Quality. The gear or F1 opens Settings.
 The timeline loads sample frames in the background. Hover a handle to
 see its first or last included frame. Most replayed uses the site's
 replay data when available. Preview availability varies by source.
+Kitclip can fetch a storyboard or temporarily store a small video
+(up to 40 MiB) while you edit. This uses data when you paste a link.
+You can save a clip while the timeline is still loading.
+
+On compatible PCs, Kitclip uses NVIDIA encoding for eligible high-
+resolution cuts and can use an existing Node.js installation to read
+links faster. The bundled tools also work without those extras.
 
 Transcript saves speech as text. Audio > Remove vocals saves an
 instrumental MP3. On first use Kitclip fetches verified offline tools

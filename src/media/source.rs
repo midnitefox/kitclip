@@ -9,10 +9,12 @@ use std::{
 
 #[derive(Clone, Debug, Default)]
 pub struct Details {
+    pub plan: super::preview_source::Plan,
     pub heat: Vec<(f64, f64, f64)>,
     pub size: Option<u64>,
     pub sizes: Vec<(u64, u64)>,
     pub direct: bool,
+    pub local_height: u64,
     // Only cache output of our extractor, never user-provided JSON.
     pub info: Option<(Instant, Arc<str>)>,
 }
@@ -184,6 +186,7 @@ fn file(url: &str, stop: &AtomicBool) -> Option<Media> {
     m.duration?;
     m.preview = Some(url.into());
     m.details.direct = true;
+    m.details.plan.direct(url, m.details.size);
     Some(m)
 }
 

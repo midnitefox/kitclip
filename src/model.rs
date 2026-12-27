@@ -113,6 +113,7 @@ pub struct App {
     pub target: Option<preview::Seek>,
     pub still: Option<Option<preview::Frame>>,
     film: Option<preview::Film>,
+    recent: std::collections::VecDeque<(preview::Seek, preview::Frame)>,
     pub from: f64,
     pub to: f64,
     pub audio: bool,
@@ -128,6 +129,7 @@ pub struct App {
     rx: Receiver<(u64, Event)>,
     stop: Arc<AtomicBool>,
     player: Arc<AtomicBool>,
+    preview_workers: Vec<thread::JoinHandle<()>>,
     play_id: u64,
 }
 impl App {
@@ -162,6 +164,7 @@ impl App {
             target: None,
             still: None,
             film: None,
+            recent: Default::default(),
             from: 0.,
             to: 0.,
             audio: false,
@@ -182,6 +185,7 @@ impl App {
             rx,
             stop: Arc::default(),
             player: Arc::default(),
+            preview_workers: vec![],
             play_id: 0,
         }
     }
@@ -619,6 +623,7 @@ impl App {
         self.target = None;
         self.still = None;
         self.tiles = Default::default();
+        self.recent.clear();
         self.extra = Extra::Off;
         self.frame = None;
         self.position = 0.;
@@ -814,12 +819,16 @@ impl App {
             .enumerate()
             .filter_map(|(i, f)| f.is_none().then_some(i))
             .collect();
-        self.film = Some(preview::Film::new(
+        let (film, worker) = preview::Film::new(
             input,
             self.duration(),
             self.sink.clone(),
             missing,
-        ));
+            m.details.plan.clone(),
+            m.details.info.as_ref().map(|(_, s)| s.clone()),
+        );
+        self.film = Some(film);
+        self.watch_preview(worker);
     }
     pub fn hover(&mut self, seek: Option<preview::Seek>) {
         if self.target == seek {
@@ -829,8 +838,24 @@ impl App {
         self.still = None;
         if let (Some(target), Some(film)) = (seek, &self.film) {
             self.target = Some(target);
-            film.seek(target)
+            if let Some(pos) = self.recent.iter().position(|(s, _)| *s == target) {
+                let (_, frame) = self.recent.remove(pos).unwrap();
+                self.present_still(target, Some(frame));
+            } else {
+                film.seek(target)
+            }
         }
+    }
+    fn present_still(&mut self, s: preview::Seek, f: Option<preview::Frame>) {
+        if let Some(frame) = &f {
+            if !self.playing && (if s.end { self.to } else { self.from }) == s.at {
+                self.frame = Some(frame.clone())
+            }
+            self.recent.push_front((s, frame.clone()));
+            // Eight 640 × 360 BGRA frames stay under 8 MiB.
+            self.recent.truncate(8);
+        }
+        self.still = Some(f);
     }
     pub fn jump(&mut self) {
         if self.busy {
@@ -858,6 +883,10 @@ impl App {
         self.position = self.from;
         self.note("Most replayed section selected.", false);
     }
+    fn watch_preview(&mut self, worker: thread::JoinHandle<()>) {
+        self.preview_workers.retain(|w| !w.is_finished());
+        self.preview_workers.push(worker);
+    }
     pub fn stop_preview(&mut self) {
         self.player.store(true, Ordering::Relaxed);
         self.play_id += 1;
@@ -871,6 +900,8 @@ impl App {
         let Some(m) = &self.media else { return };
         let input = if let Some(path) = &self.local {
             preview::Input::File(path.clone())
+        } else if play && let Some(cached) = m.details.plan.ready.get() {
+            preview::Input::Cached(cached.clone())
         } else {
             let url = if play { &m.preview } else { &m.thumbnail };
             let Some(url) = url.clone() else { return };
@@ -881,7 +912,7 @@ impl App {
             self.position = self.from
         }
         self.playing = play;
-        preview::start(
+        let worker = preview::start(
             preview::Request {
                 input,
                 play,
@@ -894,6 +925,7 @@ impl App {
             self.player.clone(),
             self.sink.clone(),
         );
+        self.watch_preview(worker);
     }
     pub fn pump(&mut self) {
         while let Ok((id, e)) = self.rx.try_recv() {
@@ -985,20 +1017,7 @@ impl App {
                     }
                     self.tiles[i] = Some(f);
                 }
-                Event::Still(s, f) if self.target == Some(s) => {
-                    if !self.playing
-                        && (if s.end { self.to } else { self.from }) == s.at
-                        && let Some(frame) = &f
-                    {
-                        self.frame = Some(preview::Frame {
-                            w: frame.w,
-                            h: frame.h,
-                            pixels: frame.pixels.clone(),
-                            at: None,
-                        });
-                    }
-                    self.still = Some(f);
-                }
+                Event::Still(s, f) if self.target == Some(s) => self.present_still(s, f),
                 Event::List(links) => self.queue = links.into_iter().map(batch::Row::new).collect(),
                 Event::Scanned(i, result) => {
                     let row = &mut self.queue[i];
@@ -1103,5 +1122,11 @@ impl Drop for App {
         self.stop_update();
         self.cancel();
         self.stop_preview();
+        // Only wait during shutdown. Release every temporary preview, even
+        // when the user closes the window in the middle of the transfer.
+        self.film = None;
+        for worker in self.preview_workers.drain(..) {
+            let _ = worker.join();
+        }
     }
 }

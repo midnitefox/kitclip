@@ -424,6 +424,7 @@ impl State {
             command(self.hwnd, cmd);
             return;
         }
+        let previous = self.ui.displayed_range(&self.app);
         let a = &mut self.app;
         match id {
             Folder | Reveal => {
@@ -516,19 +517,6 @@ impl State {
                     a.inspect(&a.url.clone())
                 }
             }
-            Rotate(angle) => a.set_h3_rotation(angle),
-            Length(preset) if !a.busy && a.h3() && preset.fits(a.duration()) => {
-                let lock = a.locked_length() != Some(preset);
-                a.set_length(lock.then_some(preset));
-                if lock {
-                    self.seek_marker(true);
-                }
-            }
-            H3 if !a.busy => {
-                self.still = None;
-                self.ui.menu = None;
-                a.toggle_h3();
-            }
             Video | Audio | Transcript | Instrumental if !a.busy => {
                 use crate::media::tools::Extra;
                 a.audio = id != Video;
@@ -569,12 +557,6 @@ impl State {
             Choose if !a.busy => unsafe {
                 PostMessageW(self.hwnd, PICK, 0, 0);
             },
-            Reset if !a.busy && a.h3() => {
-                a.set_length(None);
-                let length = crate::media::h3::MAX as f64 / crate::media::h3::FPS;
-                a.set_range(false, length.min(a.duration()));
-                self.range(true, 0.);
-            }
             Reset if !a.busy => {
                 a.set_range(false, a.duration());
                 self.range(true, 0.);
@@ -592,6 +574,12 @@ impl State {
             }
             Download if self.edit.is_null() => a.download(),
             _ => {}
+        }
+        if matches!(id, Reset | Replay) && previous != (self.app.from, self.app.to) && animate() {
+            self.ui.animate_range(&self.app, previous);
+            unsafe {
+                SetTimer(self.hwnd, SLIDE, 15, None);
+            }
         }
     }
     fn select_theme(&mut self, color: crate::Color) {
@@ -612,11 +600,6 @@ impl State {
                 {
                     self.ui.switch_drag = Some((0.5 + (x - b.cx()) as f32 / 34.).clamp(0., 1.));
                 }
-            }
-            MoveRange if self.app.locked_length().is_some() => {
-                let track = self.ui.track;
-                let at = (x - track.x) as f64 * self.app.duration() / track.w as f64;
-                self.range(true, at - self.ui.grab_offset);
             }
             Handle(first) => {
                 let b = self.ui.track;
@@ -641,21 +624,10 @@ impl State {
         if matches!(msg, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) {
             self.end_edit(!matches!(hit, Clear | Paste | OpenFile | Close));
             self.ui.keyboard = false;
-            if matches!(hit, Track | MoveRange | Handle(_)) && self.app.locked_length().is_some() {
-                let t = self.ui.track;
-                let a = &self.app;
-                let at = (x - t.x) as f64 * a.duration() / t.w as f64;
-                let margin = 7. * a.duration() / t.w as f64;
-                // Preserve the grab point inside the selection. A press on the
-                // rest of the track centers the window there, then drags it.
-                self.ui.grab_offset =
-                    if hit == MoveRange || (a.from - margin..=a.to + margin).contains(&at) {
-                        at - a.from
-                    } else {
-                        (a.to - a.from) / 2.
-                    };
-                hit = MoveRange;
-            } else if let Handle(first) = hit {
+            if matches!(hit, Track | Handle(_)) {
+                self.ui.cancel_range();
+            }
+            if let Handle(first) = hit {
                 let t = self.ui.track;
                 let marker = if first { self.app.from } else { self.app.to };
                 self.ui.grab_offset = (x - t.x) as f64 * self.app.duration() / t.w as f64 - marker;
@@ -680,7 +652,7 @@ impl State {
             }
             self.drag(x, y);
         } else if matches!(msg, WM_LBUTTONUP | WM_NCLBUTTONUP) {
-            if matches!(self.ui.down, MoveRange | Handle(_)) {
+            if matches!(self.ui.down, Handle(_)) {
                 self.drag(x, y);
             }
             let pressed = std::mem::take(&mut self.ui.down);
@@ -716,19 +688,19 @@ impl State {
             }
             if self.ui.down != Blank {
                 self.drag(x, y)
-            } else if self.ui.hover == hit && !matches!(hit, Track | Handle(_) | MoveRange) {
+            } else if self.ui.hover == hit && !matches!(hit, Track | Handle(_)) {
                 return;
             }
         }
         let a = &mut self.app;
         let t = self.ui.track;
-        let hover = if matches!(self.ui.down, Handle(_) | MoveRange) {
+        let hover = if matches!(self.ui.down, Handle(_)) {
             self.ui.down
         } else {
             hit
         };
         let seek = match hover {
-            Handle(true) | MoveRange => Some(crate::preview::Seek {
+            Handle(true) => Some(crate::preview::Seek {
                 at: a.from,
                 end: false,
             }),
@@ -744,8 +716,18 @@ impl State {
             _ => None,
         };
         a.hover(seek);
-        self.ui.hover = hit;
+        self.set_hover(hit);
         redraw(self.hwnd);
+    }
+    fn set_hover(&mut self, hit: Hit) {
+        if self.ui.hover != hit {
+            self.ui.set_hover(hit, animate());
+            if self.ui.has_motion() {
+                unsafe {
+                    SetTimer(self.hwnd, SLIDE, 15, None);
+                }
+            }
+        }
     }
     fn scroll(&mut self, delta: i32) {
         self.end_edit(true);
@@ -815,29 +797,13 @@ impl State {
                     self.scroll(if key == VK_PRIOR { -174 } else { 174 })
                 }
                 VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END
-                    if matches!(focus, Handle(_) | MoveRange)
+                    if matches!(focus, Handle(_))
                         && !self.ui.modal
                         && self.ui.bounds(focus).is_some() =>
                 {
-                    let first = matches!(focus, Handle(true) | MoveRange);
+                    let first = matches!(focus, Handle(true));
                     let current = if first { self.app.from } else { self.app.to };
-                    let step = if focus == MoveRange {
-                        if shift {
-                            1.
-                        } else {
-                            1. / crate::media::h3::FPS
-                        }
-                    } else if self.app.h3() {
-                        if shift {
-                            crate::media::h3::STEP * 5.
-                        } else {
-                            crate::media::h3::STEP
-                        }
-                    } else if shift {
-                        1.
-                    } else {
-                        0.01
-                    };
+                    let step = if shift { 1. } else { 0.01 };
                     self.range(
                         first,
                         match key {
@@ -1025,7 +991,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     return 0;
                 }
                 WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
-                    s.ui.hover = Blank;
+                    s.set_hover(Blank);
                     s.app.hover(None);
                     redraw(hwnd);
                     return 0;
@@ -1049,7 +1015,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     let dpi = GetDpiForWindow(hwnd) as i32;
                     let id = s.ui.hit(point.x * 96 / dpi, point.y * 96 / dpi);
                     let cursor = match id {
-                        MoveRange | Track if s.app.locked_length().is_some() => IDC_HAND,
                         Handle(_) | Track => IDC_SIZEWE,
                         Edit(_) => IDC_IBEAM,
                         Blank | Overlay => IDC_ARROW,
@@ -1082,7 +1047,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     return 0;
                 }
                 WAKE => {
+                    let waiting = s.app.waveform.is_none();
+                    let mut tiles = s.app.tiles.each_ref().map(Option::is_none);
                     s.app.pump();
+                    for (missing, cell) in tiles.iter_mut().zip(&s.app.tiles) {
+                        *missing &= cell.is_some();
+                    }
+                    let wave = waiting && s.app.waveform.as_ref().is_some_and(|v| !v.is_empty());
+                    if (wave || tiles.contains(&true)) && !s.closing && animate() {
+                        if wave {
+                            s.ui.wave_motion = Some(std::time::Instant::now());
+                        }
+                        s.ui.reveal_tiles(tiles);
+                        SetTimer(hwnd, SLIDE, 15, None);
+                    }
                     if s.closing && !s.app.busy && s.app.updating.is_none() {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
@@ -1123,7 +1101,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 WM_TIMER if w == SLIDE => {
                     s.ui.tick();
-                    if s.ui.motion.is_none() && s.ui.switch_motion.is_none() {
+                    if !s.ui.has_motion() {
                         KillTimer(hwnd, SLIDE);
                     }
                     redraw(hwnd);

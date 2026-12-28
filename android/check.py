@@ -14,7 +14,7 @@ from fetch import BUILD
 
 APP = 'io.github.midnitefox.kitclip'
 BIN = Path(os.environ.get('KITCLIP_TOOLS', Path(os.environ['LOCALAPPDATA'])/'Programs/Kitclip/bin'))
-VIDEO = BUILD / 'fixture.mp4'
+VIDEO = BUILD / 'fixture-levels.mp4'
 PORT = 'tcp:8769'
 ADB = ['adb', '-s', 'emulator-5582']
 
@@ -93,6 +93,7 @@ def check(scenario):
         subprocess.run([BIN/'ffmpeg.exe','-v','error','-filter_threads','1',
                         '-f','lavfi','-i','testsrc2=size=320x180:rate=25','-f','lavfi','-i',
                         'sine=frequency=523:sample_rate=44100','-t','21','-threads','1',
+                        '-af',"volume='0.03+5*abs(sin(2.1*t)*sin(5.6*t)*cos(49.1*t))':eval=frame",
                         '-c:v','libx264','-preset','veryfast','-c:a','aac','-movflags','+faststart',VIDEO],check=True)
     apk=BUILD/'Kitclip-x86_64-test.apk'
     if not apk.exists():
@@ -117,14 +118,6 @@ def check(scenario):
         finally:
             subprocess.run(ADB+['reverse','--remove',PORT],check=True)
             server.shutdown()
-    if scenario=='features':
-        for i,frames in enumerate((124,141,175,192)):
-            probe=json.loads(subprocess.check_output([BIN/'ffprobe.exe','-v','error','-count_frames','-show_streams','-of','json',pull(f'h3-{i}.mp4')]))
-            video,audio=probe['streams']
-            if (int(video['nb_read_frames'])!=frames or video['avg_frame_rate']!='24/1' or audio['sample_rate']!='32000'
-                    or (video['width']>video['height'])!=(i%2==0)):
-                raise RuntimeError('H3 dimensions, timing or audio mismatch')
-            print(i*90,video['width'],video['height'],frames,'frames')
     if scenario in ('full','ui','readme'):
         for name in ('Dark','Light','Mocha'):
             pull(name+'.png')

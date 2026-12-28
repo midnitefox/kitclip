@@ -61,8 +61,6 @@ pub struct Advanced {
     pub name: String,
     pub container: Container,
     pub fast_cut: bool,
-    #[serde(skip)]
-    pub h3: Option<h3::Rotation>,
     pub metadata: bool,
     pub rate: u16,
     pub retries: Option<u8>,
@@ -78,7 +76,6 @@ pub struct Options {
 }
 
 pub use crate::clip::web_url;
-pub mod h3;
 pub mod local;
 
 fn ytdlp() -> Result<Command, String> {
@@ -381,8 +378,6 @@ fn configure(cmd: &mut Command, media: &Media, opt: &Options, gpu: bool) -> Resu
                 "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -c:v h264_nvenc -preset p5 -rc vbr -cq 22 -b:v 0 -maxrate:v 14M -bufsize:v 14M -pix_fmt yuv420p"
             }else if gpu{
                 "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -c:v h264_nvenc -preset p5 -rc vbr -cq 22 -b:v 0 -maxrate:v 6M -bufsize:v 6M -pix_fmt yuv420p"
-            }else if extra.h3.is_some() {
-                "ffmpeg_o:-progress pipe:2 -nostats -threads 2 -preset veryfast -crf 12"
             } else {
                 "ffmpeg_o:-progress pipe:2 -nostats -threads 2"
             },
@@ -457,12 +452,7 @@ fn filename(media: &Media, options: &Options, extension: &str) -> String {
         .filter(|_| custom.is_empty())
         .map(|r| format!(" [{:.2}-{:.2}]", r.start, r.end))
         .unwrap_or_default();
-    let suffix = if options.advanced.h3.is_some() {
-        "_H3"
-    } else {
-        ""
-    };
-    format!("{prefix}{name}{section}{suffix}")
+    format!("{prefix}{name}{section}")
 }
 
 // MoveFileW fails on an existing path, including races with another instance.
@@ -561,9 +551,6 @@ pub fn download(
     mut progress: impl FnMut(Status) + Send,
 ) -> Result<PathBuf, String> {
     let _guard = crate::updater::MEDIA.read().unwrap();
-    if opts.advanced.h3.is_some() {
-        h3::check(media, &opts)?;
-    }
     if (opts.clip.is_some()
         || opts.format == Format::Audio
         || opts.advanced.metadata
@@ -582,7 +569,6 @@ pub fn download(
         && opts.format == Format::Video
         && opts.clip.is_some()
         && !opts.advanced.fast_cut
-        && opts.advanced.h3.is_none()
         && media
             .details
             .info
@@ -599,11 +585,7 @@ pub fn download(
         && !opts.advanced.metadata
         && !opts.advanced.fast_cut
     {
-        let action = if opts.advanced.h3.is_some() {
-            "Encoding H3 video"
-        } else {
-            "Cutting saved stream"
-        };
+        let action = "Cutting saved stream";
         progress(Status::stage(action));
         let mut local_source = media.clone();
         local_source.details.direct = false;
@@ -624,7 +606,6 @@ pub fn download(
     // Direct HTTP files need no second extraction. Reuse our precise cut
     // and audio encoder, keeping remote protocol restrictions in force.
     if media.details.direct
-        && opts.advanced.h3.is_none()
         && opts.advanced.rate == 0
         && opts.advanced.retries.is_none()
         && !(media.audio_only && opts.format == Format::Video)
@@ -770,13 +751,6 @@ pub fn download(
     let file = stage.path().join(format!("media.{ext}"));
     if !file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Err("The download was empty. Try another quality or time range.".into());
-    }
-    if opts.advanced.h3.is_some() {
-        // yt-dlp has already sought to the requested time. Encode only the
-        // temporary download, and retain the original range in the name.
-        return h3::export(&file, 0., media, &opts, folder, stop, |n| {
-            progress(Status::percent("Encoding H3 video", n))
-        });
     }
     progress(Status::stage("Saving file…"));
     move_unique(&file, folder, &filename(media, &opts, &ext), &ext)

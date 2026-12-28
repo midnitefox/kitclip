@@ -45,6 +45,8 @@ pub enum Event {
     Complete(usize, Result<PathBuf, String>),
     BatchDone,
     Tile(usize, preview::Frame),
+    PreviewPrepared,
+    Waveform(Vec<f32>),
     Still(preview::Seek, Option<preview::Frame>),
     Finished(Result<PathBuf, String>),
     FrameReady,
@@ -76,16 +78,7 @@ impl Notify {
         }
     }
 }
-struct H3Session {
-    rotation: media::h3::Rotation,
-    length: Option<media::h3::Length>,
-    range: Range,
-    audio: bool,
-    name: String,
-}
-
 pub struct App {
-    h3_session: Option<H3Session>,
     pub settings: Settings,
     pub updating: Option<Request>,
     pub update_note: String,
@@ -110,6 +103,8 @@ pub struct App {
     pub current: Option<usize>,
     pub extra: Extra,
     pub tiles: [Option<preview::Frame>; preview::CELLS],
+    pub waveform: Option<Vec<f32>>,
+    wave_stop: Option<Arc<AtomicBool>>,
     pub target: Option<preview::Seek>,
     pub still: Option<Option<preview::Frame>>,
     film: Option<preview::Film>,
@@ -145,7 +140,6 @@ impl App {
             offer: false,
             update_stop: Arc::default(),
             retry_after: 0,
-            h3_session: None,
             url: String::new(),
             local: None,
             media: None,
@@ -161,6 +155,8 @@ impl App {
             current: None,
             extra: Extra::Off,
             tiles: Default::default(),
+            waveform: None,
+            wave_stop: None,
             target: None,
             still: None,
             film: None,
@@ -306,119 +302,12 @@ impl App {
     pub fn clipped(&self) -> bool {
         self.duration() > 0. && (self.from > 0. || self.to < self.duration())
     }
-    pub fn h3(&self) -> bool {
-        self.h3_session.is_some()
-    }
-
-    pub fn h3_rotation(&self) -> Option<media::h3::Rotation> {
-        self.h3_session.as_ref().map(|s| s.rotation)
-    }
-
-    pub fn set_h3_rotation(&mut self, rotation: media::h3::Rotation) {
-        if !self.busy
-            && let Some(session) = self.h3_session.as_mut()
-        {
-            session.rotation = rotation;
-        }
-    }
-
-    pub fn locked_length(&self) -> Option<media::h3::Length> {
-        self.h3_session.as_ref().and_then(|s| s.length)
-    }
-
-    pub fn set_length(&mut self, length: Option<media::h3::Length>) {
-        if self.busy || length.is_some_and(|p| !p.fits(self.duration())) {
-            return;
-        }
-        let Some(session) = &mut self.h3_session else {
-            return;
-        };
-        session.length = length;
-        if length.is_some() {
-            self.set_range(true, self.from);
-        } else {
-            self.note(
-                "Length unlocked. Drag either marker to adjust the clip.",
-                false,
-            );
-        }
-    }
-
-    pub fn toggle_h3(&mut self) {
-        if self.busy || self.loading {
-            return;
-        }
-        if let Some(previous) = self.h3_session.take() {
-            self.audio = previous.audio;
-            self.advanced.name = previous.name;
-            self.from = previous.range.start;
-            self.to = previous.range.end;
-            self.note("Original clip and export settings restored.", false);
-        } else {
-            if !self
-                .media
-                .as_ref()
-                .is_some_and(|m| !m.audio_only && m.duration.is_some())
-            {
-                self.note("Open a video with a known duration to use H3.", true);
-                return;
-            }
-            let length = (self.to - self.from).clamp(
-                media::h3::MIN as f64 / media::h3::FPS,
-                media::h3::MAX as f64 / media::h3::FPS,
-            );
-            let Some(range) =
-                media::h3::snap(self.duration(), false, self.from + length, self.from)
-            else {
-                self.note(
-                    "H3 needs at least 56 frames at 24 fps (about 2.33 s).",
-                    true,
-                );
-                return;
-            };
-            self.h3_session = Some(H3Session {
-                rotation: media::h3::Rotation::default(),
-                length: None,
-                range: Range {
-                    start: self.from,
-                    end: self.to,
-                },
-                audio: self.audio,
-                name: self.advanced.name.clone(),
-            });
-            self.audio = false;
-            self.from = range.start;
-            self.to = range.end;
-            self.note(
-                "MiniMax H3 · Rotation is clockwise. Clip lengths snap to fit.",
-                false,
-            );
-        }
-        self.stop_preview();
-        self.position = self.from;
-        self.saved = None;
-        if self.local.is_some() {
-            self.preview_at(false, self.from);
-        }
-    }
     pub fn set_range(&mut self, first: bool, t: f64) {
         let max = self.duration();
         if max < 0.01 || self.busy {
             return;
         }
-        if let Some(length) = self.locked_length() {
-            let start = if first { t } else { t - length.seconds() };
-            let fixed = length.positioned(max, start);
-            self.from = fixed.start;
-            self.to = fixed.end;
-        } else if self.h3() {
-            let other = if first { self.to } else { self.from };
-            let Some(r) = media::h3::snap(max, first, t, other) else {
-                return;
-            };
-            self.from = r.start;
-            self.to = r.end;
-        } else if first {
+        if first {
             self.from = crate::clip::marker(true, t, self.to, max);
         } else {
             self.to = crate::clip::marker(false, t, self.from, max);
@@ -435,9 +324,7 @@ impl App {
             }));
         }
         self.note(
-            if self.locked_length().is_some() {
-                "Drag anywhere on the timeline. Click the selected length to unlock."
-            } else if self.clipped() {
+            if self.clipped() {
                 "Range updated."
             } else {
                 "Full length selected."
@@ -565,21 +452,6 @@ impl App {
         }
     }
     pub fn options(&self) -> Options {
-        if self.h3() {
-            return Options {
-                format: Format::Video,
-                quality: 0,
-                clip: Some(Range {
-                    start: self.from,
-                    end: self.to,
-                }),
-                advanced: Advanced {
-                    h3: self.h3_rotation(),
-                    name: self.advanced.name.clone(),
-                    ..Advanced::default()
-                },
-            };
-        }
         let mut advanced = self.advanced.clone();
         advanced.container = self.container();
         if self.audio || (!self.clipped() && self.local.is_none()) {
@@ -622,6 +494,8 @@ impl App {
         self.film = None;
         self.target = None;
         self.still = None;
+        self.stop_waveform();
+        self.waveform = None;
         self.tiles = Default::default();
         self.recent.clear();
         self.extra = Extra::Off;
@@ -632,9 +506,6 @@ impl App {
         self.saved = None;
         self.url.clear();
         self.local = None;
-        if let Some(previous) = self.h3_session.take() {
-            self.audio = previous.audio;
-        }
         self.height = 0;
         self.from = 0.;
         self.to = 0.;
@@ -722,6 +593,7 @@ impl App {
         };
         self.stop_preview();
         self.warm = None;
+        self.stop_waveform();
         self.film = None;
         self.target = None;
         self.still = None;
@@ -739,7 +611,7 @@ impl App {
             false,
         );
         let opts = self.options();
-        let extra = if self.h3() { Extra::Off } else { self.extra };
+        let extra = self.extra;
         let folder = self.settings.folder.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
@@ -768,14 +640,7 @@ impl App {
                 }
                 match &local {
                     Some(path) => media::local::export(path, m, options, &folder, &stop, |p| {
-                        progress(media::Status::percent(
-                            if opts.advanced.h3.is_some() {
-                                "Encoding H3 video"
-                            } else {
-                                "Saving"
-                            },
-                            p,
-                        ))
+                        progress(media::Status::percent("Saving", p))
                     }),
                     None => media::download(m, options, &folder, &stop, progress),
                 }
@@ -795,24 +660,52 @@ impl App {
             }
         });
     }
-    pub fn start_film(&mut self) {
+    fn stop_waveform(&mut self) {
+        if let Some(stop) = self.wave_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+    fn start_waveform(&mut self) {
         let Some(m) = &self.media else { return };
-        if self.film.is_some()
-            || self.busy
-            || m.audio_only
-            || self.duration() <= 0.
+        let d = self.duration();
+        if self.busy
+            || self.wave_stop.is_some()
+            || self.waveform.is_some()
+            || m.silent
+            || d <= 0.
             || !self.queue.is_empty()
         {
             return;
         }
-        let Some(input) = self
+        let plan = m.details.plan.clone();
+        let info = m.details.info.as_ref().map(|(_, data)| data.clone());
+        let local = self.local.clone();
+        let sink = self.sink.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.wave_stop = Some(stop.clone());
+        self.watch_preview(thread::spawn(move || {
+            let levels = plan.levels(local.as_deref(), info.as_deref(), d, &stop);
+            if !stop.load(Ordering::Relaxed) {
+                sink.send(Event::Waveform(levels.unwrap_or_default()));
+            }
+        }));
+    }
+    pub fn start_film(&mut self) {
+        let Some(m) = &self.media else { return };
+        if self.film.is_some() || self.busy || self.duration() <= 0. || !self.queue.is_empty() {
+            return;
+        }
+        let input = self
             .local
             .clone()
             .map(preview::Input::File)
-            .or_else(|| m.preview.clone().map(preview::Input::Url))
-        else {
+            .or_else(|| m.preview.clone().map(preview::Input::Url));
+        if m.audio_only || input.is_none() {
+            self.start_waveform();
             return;
-        };
+        }
+        let input = input.unwrap();
+        let immediate = self.local.is_some() || m.details.plan.has_audio_stream();
         let missing = self
             .tiles
             .iter()
@@ -829,6 +722,9 @@ impl App {
         );
         self.film = Some(film);
         self.watch_preview(worker);
+        if immediate {
+            self.start_waveform();
+        }
     }
     pub fn hover(&mut self, seek: Option<preview::Seek>) {
         if self.target == seek {
@@ -864,18 +760,13 @@ impl App {
         let Some(peak) = self.media.as_ref().and_then(Media::peak) else {
             return;
         };
-        let len = if self.clipped() || self.h3() {
+        let len = if self.clipped() {
             self.to - self.from
         } else {
             self.duration().min(30.)
         };
         let start = (peak - len * 0.5).clamp(0., (self.duration() - len).max(0.));
-        if self.h3() && self.locked_length().is_none() {
-            self.from = start;
-            self.set_range(false, start + len);
-        } else if self.locked_length().is_some() {
-            self.set_range(true, start)
-        } else {
+        {
             self.to = self.duration();
             self.set_range(true, start);
             self.set_range(false, start + len);
@@ -1006,6 +897,11 @@ impl App {
                         self.note(label, false)
                     }
                 }
+                Event::PreviewPrepared => self.start_waveform(),
+                Event::Waveform(levels) if !self.busy => {
+                    self.wave_stop = None;
+                    self.waveform = Some(levels);
+                }
                 Event::Tile(i, f) if !self.busy => {
                     if self.frame.is_none() && i == 0 && !self.playing {
                         self.frame = Some(preview::Frame {
@@ -1125,6 +1021,7 @@ impl Drop for App {
         // Only wait during shutdown. Release every temporary preview, even
         // when the user closes the window in the middle of the transfer.
         self.film = None;
+        self.stop_waveform();
         for worker in self.preview_workers.drain(..) {
             let _ = worker.join();
         }

@@ -6,8 +6,6 @@ use crate::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-#[path = "h3_tests.rs"]
-mod h3_tests;
 #[path = "local_tests.rs"]
 mod local_tests;
 
@@ -65,10 +63,14 @@ fn shell_icon() {
 fn readme_screenshots() {
     let _engine = Engine::start().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut app = isolated(dir.path());
-    // Only the public screenshots use a display label in place of a real path.
+    let mut app = example_video(dir.path(), fs::read("target/sample.bgra").unwrap());
+    render_examples(&mut app);
+    render_timeline_cases(&mut app, true);
+}
+
+fn example_video(dir: &std::path::Path, pixels: Vec<u8>) -> App {
+    let mut app = isolated(dir);
     app.settings.folder = PathBuf::from("Downloads");
-    let pixels = fs::read("target/sample.bgra").unwrap();
     assert_eq!(pixels.len(), 640 * 360 * 4);
     app.url = "https://example.org/summer.mp4".into();
     app.media = Some(crate::media::Media {
@@ -96,8 +98,196 @@ fn readme_screenshots() {
     for tile in &mut app.tiles {
         *tile = app.frame.clone();
     }
+    // A reproducible level envelope for layout checks. Actual decoding is
+    // verified independently with a synthetic recording in the loopback test.
+    app.waveform = Some(
+        (0..2048)
+            .map(|i| {
+                let t = i as f32;
+                let envelope = (t * 0.022).sin().abs() * 0.52 + (t * 0.073).cos().abs() * 0.41;
+                (0.16 + 0.84 * (t * 12.933).sin().abs()) * envelope
+            })
+            .collect(),
+    );
     app.set_range(false, 125.);
     app.set_range(true, 35.);
+    app
+}
+
+fn render_timeline_cases(app: &mut App, export: bool) {
+    let m = app.media.as_mut().unwrap();
+    m.duration = Some(2284.);
+    m.details.size = Some(945600000);
+    m.details.heat = (0..100)
+        .map(|i| {
+            let center = i as f64;
+            let peak = |idx: f64| 1. / (1. + (center - idx).powi(2) * 0.25);
+            let popularity = 0.06 + 0.33 * peak(15.) + 0.85 * peak(47.) + 0.5 * peak(85.);
+            (center * 22.84, (center + 1.) * 22.84, popularity)
+        })
+        .collect();
+    app.from = 806.21;
+    app.to = 1204.51;
+    let mut ui = Ui::default();
+    for (w, h, dpi, theme, name) in [
+        (2560, 1408, 96, Color::Dark, "wide"),
+        (1920, 1040, 96, Color::Light, "large"),
+        (MIN_W, MIN_H, 96, Color::Mocha, "minimum"),
+        (1024, 740, 120, Color::Dark, "scale"),
+        (1024, 740, 96, Color::Dark, "standard"),
+    ] {
+        let mut canvas = Canvas::new(px(w, dpi), px(h, dpi), dpi);
+        app.settings.theme = theme;
+        view::render(&mut canvas, &mut ui, app);
+        for hit in [
+            Edit(Link),
+            OpenFile,
+            Video,
+            Edit(Start),
+            Edit(End),
+            Choose,
+            Download,
+            Replay,
+            Reset,
+            Handle(true),
+            Handle(false),
+        ] {
+            let b = ui
+                .bounds(hit)
+                .unwrap_or_else(|| panic!("{hit:?} missing at {w}x{h}"));
+            assert_eq!(ui.hit(b.cx(), b.cy()), hit, "{w} x {h}");
+            assert!(b.x >= 0 && b.right() <= w && b.y >= 0 && b.bottom() <= h);
+        }
+        let preview = ui.bounds(Play).unwrap();
+        let track = ui.track;
+        assert!(track.x <= 60 && w - track.right() <= 61 && track.h >= 40);
+        assert!(preview.y < 150 && preview.bottom() < track.y);
+        assert!(ui.bounds(Download).unwrap().bottom() >= h - 24);
+        assert!(ui.bounds(Edit(Start)).unwrap().y > track.bottom());
+        assert!(
+            ui.bounds(Select(Choice::Quality)).unwrap().bottom() < ui.bounds(Choose).unwrap().y
+        );
+        if w == 2560 {
+            assert!(preview.w > 1850 && preview.h > 850 && track.h >= 100);
+            assert!(ui.bounds(Edit(Name)).is_some() && ui.bounds(More).is_none());
+        } else if w == 1920 {
+            let name = ui.bounds(Edit(Name)).unwrap();
+            let container = ui.bounds(Select(Choice::Container)).unwrap();
+            assert_eq!(name.y, container.y);
+            assert!(name.right() < container.x);
+            assert!(
+                ui.bounds(Metadata).unwrap().x > ui.bounds(Select(Choice::Cut)).unwrap().right()
+            );
+            assert_eq!(ui.max_scroll, 0);
+        } else {
+            assert!(ui.bounds(More).is_some());
+        }
+        if export {
+            canvas.save(&format!("target/timeline-{name}.png"));
+        }
+    }
+    // Even a clip narrower than one screen pixel needs two separate handles.
+    app.from = 1234.;
+    app.to = 1234.05;
+    let mut c = Canvas::new(1024, 740, 96);
+    view::render(&mut c, &mut ui, app);
+    let left = ui.bounds(Handle(true)).unwrap();
+    let right = ui.bounds(Handle(false)).unwrap();
+    assert!(left.right() <= right.x);
+    assert_eq!(ui.hit(left.cx(), left.cy()), Handle(true));
+    assert_eq!(ui.hit(right.cx(), right.cy()), Handle(false));
+    let old = (app.from, app.to);
+    app.jump();
+    let target = (app.from, app.to);
+    assert_ne!(target, old);
+    ui.animate_range(app, old);
+    assert!(ui.range_moving());
+    assert_eq!((app.from, app.to), target);
+    ui.cancel_range();
+    assert_eq!(ui.displayed_range(app), target);
+    if export {
+        app.from = 806.21;
+        app.to = 1204.51;
+        app.target = Some(crate::preview::Seek {
+            at: app.to,
+            end: true,
+        });
+        app.still = Some(app.frame.clone());
+        ui.down = Handle(false);
+        view::render(&mut c, &mut ui, app);
+        c.save("target/timeline-hover.png");
+    }
+}
+
+#[test]
+fn play_button_is_filled_and_visually_centered() {
+    let _engine = Engine::start().unwrap();
+    for dpi in [96, 120, 144, 168, 192] {
+        let c = Canvas::new(px(64, dpi), px(64, dpi), dpi);
+        for playing in [false, true] {
+            c.clear(0);
+            c.playback(crate::paint::r(11, 11, 42, 42), playing, 0xffffff, 0);
+            let center = px(32, dpi);
+            let radius = px(12, dpi);
+            let (mut weight, mut dx, mut dy) = (0., 0., 0.);
+            for x in center - radius..center + radius {
+                for y in center - radius..center + radius {
+                    let ink = (255 - (c.pixel(x, y) & 255)) as f64 / 255.;
+                    weight += ink;
+                    dx += ink * (x - center) as f64;
+                    dy += ink * (y - center) as f64;
+                }
+            }
+            assert!(weight > 100. * (dpi as f64 / 96.).powi(2));
+            assert!(
+                (dx / weight).abs() < 1. && (dy / weight).abs() < 1.,
+                "{dpi}dpi: ({},{})",
+                dx / weight,
+                dy / weight
+            );
+            if !playing {
+                assert_eq!(c.pixel(center, center) & 255, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn waveform_reveals_from_center_at_device_resolution() {
+    let _engine = Engine::start().unwrap();
+    let mut ui = Ui::default();
+    ui.wave_motion = Some(Instant::now() - Duration::from_millis(420));
+    ui.tick();
+    assert!(ui.wave_motion.is_none());
+    for dpi in [96, 120, 144, 192] {
+        let canvas = Canvas::new(px(240, dpi), px(80, dpi), dpi);
+        let band = crate::paint::r(8, 8, 220, 64);
+        let center = px(40, dpi);
+        let x = px(8, dpi) + 10;
+        for (progress, extent) in [(0., 0), (0.5, px(16, dpi)), (1., px(32, dpi) - 1)] {
+            canvas.clear(0);
+            canvas.waveform(band, &[1., 0.], (8, 220), (0xcccccc, 0xffffff), progress);
+            assert_ne!(canvas.pixel(x, center), 0xff000000);
+            for off in 1..px(32, dpi) {
+                // One solid column, followed by exactly one empty device pixel.
+                assert_eq!(canvas.pixel(x, center - off), canvas.pixel(x, center + off));
+                assert_eq!(canvas.pixel(x, center - off) != 0xff000000, off <= extent);
+                assert_eq!(canvas.pixel(x + 1, center - off), 0xff000000);
+                assert_eq!(canvas.pixel(x + px(160, dpi), center - off), 0xff000000);
+            }
+        }
+    }
+}
+
+#[test]
+fn adaptive_timeline() {
+    let _engine = Engine::start().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = example_video(dir.path(), vec![0xaa; 640 * 360 * 4]);
+    render_timeline_cases(&mut app, false);
+}
+
+fn render_examples(app: &mut App) {
     let mut ui = Ui::default();
     let mut c = Canvas::new(1024, 740, 96);
     for (color, name) in [
@@ -106,7 +296,7 @@ fn readme_screenshots() {
         (Color::Mocha, "mocha"),
     ] {
         app.settings.theme = color;
-        view::render(&mut c, &mut ui, &app);
+        view::render(&mut c, &mut ui, app);
         assert!(ui.bounds(Download).is_some());
         for id in [Download, Reset] {
             check_center(&c, &ui, id);
@@ -462,6 +652,72 @@ fn native_clip(retry: bool) {
 }
 
 #[test]
+#[ignore = "synthetic audio-only stream from the loopback server"]
+fn fixture_waveform() {
+    use local_tests::wait_until;
+    let _engine = Engine::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let win = Window::create(isolated(tmp.path())).unwrap();
+    let root = PathBuf::from(std::env::var_os("KITCLIP_TEST_TEMP").unwrap());
+    assert_eq!(std::env::temp_dir(), root);
+    let scratch_exists = || {
+        fs::read_dir(&root).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("kitclip-audio-")
+        })
+    };
+    let link = std::env::var("KITCLIP_FIXTURE").unwrap();
+    let source = |file: &str| {
+        let mut app = win.state.borrow_mut();
+        app.app.clear();
+        let media=crate::media::describe(link.clone(),&serde_json::json!({
+            "title":"Synthetic recording","duration":4.0,
+            "formats":[
+                {"protocol":"http","ext":"mp4","acodec":"none","vcodec":"h264","height":180,"url":link.replace("synthetic.mp4","slow.mp4")},
+                {"protocol":"http","ext":"wav","acodec":"pcm_s16le","vcodec":"none","filesize":200000,"url":link.replace("synthetic.mp4","large.wav")},
+                {"protocol":"http","ext":"wav","acodec":"pcm_s16le","vcodec":"none","filesize":128044,"url":link.replace("synthetic.mp4",file)}
+            ]
+        })).unwrap();
+        app.app.sink.send(crate::model::Event::Loaded(Ok(media)));
+        app.app.pump();
+        assert_eq!(app.app.duration(), 4.);
+        assert!(!app.app.loading);
+    };
+    let timer = Instant::now();
+    source("levels.wav");
+    let metadata = timer.elapsed();
+    wait_until(&win, |a| a.waveform.is_some());
+    eprintln!(
+        "Injected formats: UI ready {metadata:.2?}, audio analysed and cleaned up {:.2?}",
+        timer.elapsed()
+    );
+    assert!(!scratch_exists());
+    {
+        let s = win.state.borrow();
+        let levels = s.app.waveform.as_ref().unwrap();
+        assert_eq!(levels.len(), 2000);
+        let at = |i: usize| levels[250 + 500 * i];
+        assert_eq!(at(0), 0.);
+        assert!(at(1) > 0. && at(1) < at(2) && at(2) < at(3));
+        assert!(at(3) > 0.7);
+    }
+    source("invalid.wav");
+    wait_until(&win, |a| a.waveform.is_some());
+    assert!(win.state.borrow().app.waveform.as_ref().unwrap().is_empty());
+    assert!(!scratch_exists());
+    source("pending.wav");
+    wait_until(&win, |a| {
+        !a.loading && a.duration() == 4. && a.waveform.is_none() && scratch_exists()
+    });
+    win.state.borrow_mut().app.clear();
+    wait_until(&win, |a| a.waveform.is_none() && !scratch_exists());
+    eprintln!(
+        "Verified smallest track, silence, rising levels, cleanup on success, decode failure and cancellation"
+    );
+}
+
+#[test]
 #[ignore = "synthetic timeline and queue on loopback"]
 fn fixture_filmstrip_and_queue() {
     use local_tests::wait_until;
@@ -469,8 +725,27 @@ fn fixture_filmstrip_and_queue() {
     let tmp = tempfile::tempdir().unwrap();
     let win = Window::create(isolated(tmp.path())).unwrap();
     let link = std::env::var("KITCLIP_FIXTURE").unwrap();
+    let started = Instant::now();
     win.state.borrow_mut().app.inspect(&link);
+    wait_until(&win, |a| !a.loading && a.duration() > 0.);
+    let read = started.elapsed();
     wait_until(&win, |a| a.tiles.iter().all(Option::is_some));
+    let tiles = started.elapsed();
+    wait_until(&win, |a| a.waveform.is_some());
+    let wave = started.elapsed();
+    assert!(
+        win.state
+            .borrow()
+            .app
+            .waveform
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|v| *v > 0.2)
+    );
+    eprintln!(
+        "Synthetic MP4 from paste: info {read:.2?}, filmstrip {tiles:.2?}, all ready {wave:.2?}"
+    );
     let dpi = unsafe { GetDpiForWindow(win.hwnd) };
     let point = |x: i32, y: i32| (px(x, dpi) | (px(y, dpi) << 16)) as isize;
     {

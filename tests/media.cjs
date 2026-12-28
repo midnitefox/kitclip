@@ -15,7 +15,29 @@ const make = spawnSync(generator, ['-loglevel','error','-f','lavfi','-i','testsr
   '-c:a','aac','-movflags','+faststart',file],{stdio:'inherit',windowsHide:true});
 if (make.status!==0) throw Error('FFmpeg could not make the fixture');
 const size = fs.statSync(file).size;
+// A four-second mono recording with silence followed by three different
+// levels. The audio-only format is separate from the regular video fixture.
+const audio=Buffer.alloc(44+4*16000*2);
+audio.write('RIFF'); audio.writeUInt32LE(audio.length-8,4); audio.write('WAVEfmt ',8);
+audio.writeUInt32LE(16,16); audio.writeUInt16LE(1,20); audio.writeUInt16LE(1,22);
+audio.writeUInt32LE(16000,24); audio.writeUInt32LE(32000,28);
+audio.writeUInt16LE(2,32); audio.writeUInt16LE(16,34);
+audio.write('data',36); audio.writeUInt32LE(audio.length-44,40);
+for(let n=0;n<64000;n++) {
+  const amplitude=[0,400,4000,24000][Math.floor(n/16000)];
+  audio.writeInt16LE(Math.round(amplitude*Math.sin(n*Math.PI/20)),44+2*n);
+}
 const server = http.createServer((req,res)=>{
+  if(req.url==='/levels.wav' || req.url==='/pending.wav' || req.url==='/invalid.wav'){
+    const body=req.url==='/invalid.wav'? Buffer.from('invalid'):audio;
+    res.writeHead(200,{'Content-Type':'audio/wav','Content-Length':body.length});
+    res.write(body.subarray(0,4));
+    if(req.url==='/pending.wav') {
+      const timer=setTimeout(()=>res.end(body.subarray(4)),1800);
+      res.on('close',()=>clearTimeout(timer));
+    } else res.end(body.subarray(4));
+    return;
+  }
   if (req.url==='/playlist') {
     const host='http://127.0.0.1:'+server.address().port;
     const items=[1,2].map(n=>'<item><title>Pattern '+n+'</title><enclosure url="'+host+'/synthetic.mp4?id='+n+'" type="video/mp4" length="'+size+'"/></item>');
@@ -38,6 +60,8 @@ server.listen(0,'127.0.0.1',()=>{
   const filter=process.argv[2]??'fixture_';
   const args=testExe?[filter]:['test','--release','--locked',filter,'--'];
   const env={...process.env,KITCLIP_FIXTURE:'http://127.0.0.1:'+server.address().port+'/synthetic.mp4'};
+  // Give each run a private temp root so tests can check waveform cleanup.
+  env.TEMP=env.TMP=env.KITCLIP_TEST_TEMP=path.resolve(folder);
   if(testExe){
     for(const key of Object.keys(env)) if(key.toLowerCase()==='path') delete env[key];
     env.Path=path.join(process.env.SystemRoot,'System32');

@@ -25,7 +25,6 @@ final class Engine {
         final String[] heights;
         final boolean video, audio;
         final JSONObject meta;
-        final double[] heat;
         final double peak;
         final long bytes;
         final double fps;
@@ -58,13 +57,12 @@ final class Engine {
             bytes=size(meta,duration);
             fps=meta.optDouble("fps",30)>0?meta.optDouble("fps",30):30;
             JSONArray bins=meta.optJSONArray("heatmap");
-            heat=new double[bins==null?0:bins.length()];
             double best=0,at=-1;
-            for(int i=0;i<heat.length;i++){
+            for(int i=0;bins!=null&&i<bins.length();i++){
                 JSONObject b=bins.getJSONObject(i);
-                heat[i]=Math.min(1,Math.max(0,b.optDouble("value",0)));
+                double heat=Math.min(1,Math.max(0,b.optDouble("value",0)));
                 double mid=(b.optDouble("start_time",0)+b.optDouble("end_time",0))/2;
-                if(heat[i]>best && mid>=0 && mid<duration){best=heat[i];at=mid;}
+                if(heat>best && mid>=0 && mid<duration){best=heat;at=mid;}
             }
             peak=at;
         }
@@ -84,7 +82,7 @@ final class Engine {
             return n;
         }
         long estimate(Job job){
-            if(job.text||job.h3)return 0;
+            if(job.text)return 0;
             double d=job.end>0?job.end-job.start:duration;
             if(job.audio){
                 if(job.container.equals("flac"))return 0;
@@ -105,13 +103,13 @@ final class Engine {
     }
 
     static class Job {
-        boolean audio,text,instrumental,fast,h3,metadata;
+        boolean audio,text,instrumental,fast,metadata;
         Uri folder;
         String quality="Best available",container="mp4",name="";
-        int rotation,rate,retries=2;
+        int rate,retries=2;
         double start,end;
         int bitrate(){return !instrumental&&quality.matches("(128|192|320) kbps")?Integer.parseInt(quality.split(" ")[0]):192;}
-        String ext(){return text?"txt":instrumental?"mp3":h3?"mp4":container;}
+        String ext(){return text?"txt":instrumental?"mp3":container;}
     }
 
     final Context app;
@@ -471,24 +469,14 @@ final class Engine {
         if(j.audio&&"none".equals(meta.getString("acodec")))throw new Failure("No audio track found.");
         if(!j.audio&&"none".equals(meta.getString("vcodec")))throw new Failure("No video track found.");
         int w=meta.optInt("width"),h=meta.optInt("height");
-        boolean gpu=!j.audio&&!j.h3&&!j.fast&&hardware(w,h);
+        boolean gpu=!j.audio&&!j.fast&&hardware(w,h);
         File out=new File(dir,"result."+ext);
         total=len;
         for(;;){
             ArrayList<String> args=new ArrayList<>(Arrays.asList("-protocol_whitelist",LOCAL,"-ss",number(offset),"-i",file.getPath()));
             if(len>0)Collections.addAll(args,"-t",number(len));
             Collections.addAll(args,"-map_metadata",j.metadata?"0":"-1","-map_chapters","-1");
-            int count=(int)Math.round(len*24);
-            if(j.h3){
-                if(count<56||count>345||count%17!=5||Math.abs(len-count/24.)>.00001)throw new Failure("Select a valid H3 range.");
-                int[] dims=Core.fit(j.rotation%180==0?w:h,j.rotation%180==0?h:w);
-                if(dims==null)throw new Failure("Cannot determine video dimensions.");
-                String rotate=j.rotation==90?"transpose=clock,":j.rotation==180?"hflip,vflip,":j.rotation==270?"transpose=cclock,":"";
-                String vf="fps=24:start_time=0:round=near:eof_action=pass,trim=end_frame="+count+","+rotate+
-                    "scale="+dims[2]+":"+dims[3]+":flags=lanczos,setsar=1,pad="+dims[0]+":"+dims[1]+":(ow-iw)/2:(oh-ih)/2:black,format=yuv420p";
-                Collections.addAll(args,"-map","0:V:0","-map","0:a:0?","-vf",vf,"-fps_mode","cfr","-c:v","libx264","-crf","16","-preset","veryfast","-threads:v","2",
-                    "-c:a","aac","-ar","32000","-ac","2","-b:a","192k","-movflags","+faststart");
-            }else if(j.audio){
+            if(j.audio){
                 Collections.addAll(args,"-map","0:a:0","-vn","-c:a",ext.equals("mp3")?"libmp3lame":ext.equals("flac")?"flac":"pcm_s16le");
                 if(ext.equals("mp3"))Collections.addAll(args,"-b:a",j.bitrate()+"k");
             }else{
@@ -500,18 +488,11 @@ final class Engine {
                     Collections.addAll(args,"-c:a","aac","-b:a","192k");
                 }
             }
-            phase=j.h3?"Encoding H3":j.audio?"Encoding audio":gpu?"Encoding with hardware":"Saving clip";
+            phase=j.audio?"Encoding audio":gpu?"Encoding with hardware":"Saving clip";
             note(phase+"…");args.add(out.getPath());
             try{
                 ff(dir,args);
                 if(out.length()==0)throw new Failure("Empty output.");
-                if(j.h3){
-                    JSONObject v=probe(out.getPath(),true);
-                    if(v.optInt("frames")!=count || v.optDouble("fps")!=24 || v.optInt("width")%32!=0||v.optInt("height")%32!=0
-                        ||Math.min(v.getInt("width"),v.getInt("height"))>704||Math.max(v.getInt("width"),v.getInt("height"))>1280
-                        ||!"h264".equals(v.optString("vcodec"))||(!"none".equals(meta.optString("acodec"))&&v.optInt("sample_rate")!=32000))
-                        throw new Failure("H3 output check failed. Try a different range.");
-                }
                 return out;
             }catch(Failure e){
                 check();if(!gpu)throw e;gpu=false;encoders.put("avc",false);progress.show("Retrying on CPU…");
@@ -527,7 +508,7 @@ final class Engine {
         boolean clip=j.end>0;
         int height=j.quality.matches("[0-9]+p")?Integer.parseInt(j.quality.replace("p","")):media.meta.optInt("height");
         int width=media.meta.optInt("width");
-        boolean gpu=clip&&!j.h3&&!j.fast&&!audio&&hardware(width,height);
+        boolean gpu=clip&&!j.fast&&!audio&&hardware(width,height);
         String encode="ffmpeg_o:-threads 2 -loglevel error -progress pipe:2 -nostats";
         String accelerated=encode+" -c:v h264_mediacodec -b:v "+(Math.max(width,height)>2000?"14M":"6M");
         total=clip?j.end-j.start:media.duration; phase="Cutting clip";
@@ -546,12 +527,12 @@ final class Engine {
             }else addFormat(args,j.quality);
             Collections.addAll(args,"--merge-output-format",ext,"--remux-video",ext,"-S","res,proto:https,vcodec:h264,acodec:aac");
         }
-        if(j.metadata&&!j.h3)args.add("--embed-metadata");
+        if(j.metadata)args.add("--embed-metadata");
         if(clip){
             Collections.addAll(args,"--download-sections","*"+number(j.start)+"-"+number(j.end),
                 "--downloader-args","ffmpeg_i:-rw_timeout 15000000 -timeout 15000000","--downloader-args",
-                gpu?accelerated:encode+(j.h3?" -preset veryfast -crf 12":""));
-            if(!j.fast||audio||j.h3)args.add("--force-keyframes-at-cuts");
+                gpu?accelerated:encode);
+            if(!j.fast||audio)args.add("--force-keyframes-at-cuts");
         }else{
             if(j.rate>0)Collections.addAll(args,"--limit-rate",j.rate+"M");
             Collections.addAll(args,"--retries",""+j.retries,"--fragment-retries",""+j.retries);
@@ -593,7 +574,7 @@ final class Engine {
         if(src!=null)try{return convert(src,dir,j,j.start,d,j.ext());}
         catch(Failure ex){check();if(m.local!=null)throw ex;note("Retrying from source…");}
         File result=transfer(dir,m,j,j.ext(),audio);
-        return j.h3?convert(result,dir,j,0,d,"mp4"):result;
+        return result;
     }
 
     File export(File dir,String url,boolean audio,String quality,double start,double end,boolean precise)throws Exception{
@@ -615,7 +596,7 @@ final class Engine {
             String ext=j.ext();
             if(stem.toLowerCase(Locale.ROOT).endsWith("."+ext))stem=stem.substring(0,stem.length()-ext.length()-1);
             if(j.end>0&&j.name.isEmpty())stem+=String.format(Locale.ROOT," [%.2f-%.2f]",j.start,j.end);
-            if(j.h3)stem+="_H3";if(j.instrumental)stem+=" - Instrumental";
+            if(j.instrumental)stem+=" - Instrumental";
             String mime=ext.equals("txt")?"text/plain":ext.equals("mp4")?"video/mp4":ext.equals("mkv")?"video/x-matroska":
                 ext.equals("wav")?"audio/wav":ext.equals("flac")?"audio/flac":"audio/mpeg";
             ContentResolver resolver=app.getContentResolver();

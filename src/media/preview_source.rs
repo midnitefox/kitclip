@@ -15,6 +15,7 @@ const LIMIT: u64 = 40 * 1024 * 1024;
 pub struct Plan {
     sheets: Option<Sheets>,
     file: Option<FilePlan>,
+    audio: Option<FilePlan>,
     pub ready: Arc<OnceLock<Arc<Asset>>>,
 }
 #[derive(Debug)]
@@ -219,6 +220,7 @@ impl Plan {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let audio = audio_plan(info, duration);
         let sheets = formats
             .iter()
             .filter_map(|f| Sheets::parse(f, duration))
@@ -232,6 +234,7 @@ impl Plan {
         if sheets.is_some() {
             return Self {
                 sheets,
+                audio,
                 ..Default::default()
             };
         }
@@ -265,12 +268,21 @@ impl Plan {
         });
         Self {
             file,
+            audio,
             ..Default::default()
         }
     }
-    pub fn direct(&mut self, url: &str, size: Option<u64>) {
+    pub fn has_audio_stream(&self) -> bool {
+        self.audio.is_some()
+    }
+    pub fn direct(&mut self, url: &str, size: Option<u64>, audio_only: bool) {
         if size.is_some_and(|n| n <= LIMIT) {
-            self.file = Some(FilePlan {
+            let target = if audio_only {
+                &mut self.audio
+            } else {
+                &mut self.file
+            };
+            *target = Some(FilePlan {
                 url: url.into(),
                 format: None,
                 downloader: false,
@@ -304,11 +316,13 @@ impl Plan {
     }
 }
 impl FilePlan {
-    fn load(&self, d: f64, info: Option<&str>, stop: &AtomicBool) -> Option<Asset> {
-        let dir = tempfile::Builder::new()
-            .prefix("kitclip-preview-")
-            .tempdir()
-            .ok()?;
+    fn spool(
+        &self,
+        info: Option<&str>,
+        stop: &AtomicBool,
+        prefix: &str,
+    ) -> Option<(tempfile::TempDir, PathBuf)> {
+        let dir = tempfile::Builder::new().prefix(prefix).tempdir().ok()?;
         let path = dir.path().join("source.mp4");
         if self.downloader || fetch(&self.url, &path, LIMIT, 12, stop).is_none() {
             if stop.load(Ordering::Relaxed) {
@@ -346,6 +360,10 @@ impl FilePlan {
         if !(1..=LIMIT).contains(&path.metadata().ok()?.len()) {
             return None;
         }
+        Some((dir, path))
+    }
+    fn load(&self, d: f64, info: Option<&str>, stop: &AtomicBool) -> Option<Asset> {
+        let (dir, path) = self.spool(info, stop, "kitclip-preview-")?;
         let data = local::probe(&path, stop).ok()?;
         let duration = data["format"]["duration"]
             .as_str()?
@@ -364,6 +382,151 @@ impl FilePlan {
             short_side,
         })
     }
+}
+
+// Pick a compact copy of the same audio track, independently of export quality.
+fn audio_plan(info: &Value, d: f64) -> Option<FilePlan> {
+    let formats = info["formats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let language = info["requested_formats"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["vcodec"] == "none"))
+        .and_then(|f| f["language"].as_str());
+    formats
+        .iter()
+        .chain(std::iter::once(info))
+        .filter_map(|f| {
+            if f["vcodec"] != "none"
+                || f["acodec"] == "none"
+                || f["has_drm"] == true
+                || !matches!(
+                    f["protocol"].as_str(),
+                    Some("http" | "https" | "http_dash_segments")
+                )
+                || !matches!(
+                    f["ext"].as_str(),
+                    Some("webm" | "m4a" | "mp4" | "ogg" | "opus" | "mp3" | "flac" | "wav")
+                )
+            {
+                return None;
+            }
+            let bitrate = f["abr"]
+                .as_f64()
+                .or_else(|| f["tbr"].as_f64())
+                .and_then(seconds);
+            let size = f["filesize"]
+                .as_u64()
+                .filter(|v| *v > 0)
+                .or_else(|| f["filesize_approx"].as_u64().filter(|v| *v > 0))
+                .or_else(|| {
+                    bitrate
+                        .filter(|_| d > 0.)
+                        .map(|rate| (rate * 125. * d) as u64)
+                });
+            if size.is_some_and(|n| n > LIMIT) {
+                return None;
+            }
+            let url = web_url(f["url"].as_str()?)?;
+            let preferred = language.is_none_or(|lang| f["language"] == lang);
+            Some((
+                (
+                    !preferred,
+                    size.unwrap_or(u64::MAX),
+                    bitrate.unwrap_or(f64::MAX) as u64,
+                ),
+                FilePlan {
+                    url,
+                    format: f["format_id"].as_str().map(str::to_owned),
+                    downloader: f["protocol"] == "http_dash_segments",
+                    original: false,
+                },
+            ))
+        })
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, plan)| plan)
+}
+
+impl Plan {
+    pub fn levels(
+        &self,
+        local_path: Option<&Path>,
+        info: Option<&str>,
+        d: f64,
+        stop: &AtomicBool,
+    ) -> Option<Vec<f32>> {
+        if let Some(file) = local_path {
+            return measure(file, d, stop);
+        }
+        if let Some(audio) = &self.audio {
+            // This tempdir belongs only to the analyser. Drop it before the
+            // UI gets the levels, including on decoder failure or cancellation.
+            let (_temp, path) = audio.spool(info, stop, "kitclip-audio-")?;
+            return measure(&path, d, stop);
+        }
+        // With no separate audio stream, use the preview we already have.
+        measure(&self.ready.get()?.path, d, stop)
+    }
+}
+
+// Measure RMS across channels before any downmix (out-of-phase stereo
+// should still register). FFmpeg sends only one number per time window.
+fn measure(path: &Path, d: f64, stop: &AtomicBool) -> Option<Vec<f32>> {
+    const WINDOWS: usize = 8192;
+    if stop.load(Ordering::Relaxed) || !d.is_finite() || d <= 0. {
+        return None;
+    }
+    let samples = (d * 48000.).ceil();
+    let block = (samples / WINDOWS as f64).ceil().clamp(96., 1_048_576.) as usize;
+    let count = (samples / block as f64).ceil() as usize;
+    if count == 0 || count > WINDOWS {
+        return None;
+    }
+    let mut cmd = command("ffmpeg").ok()?;
+    cmd.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-threads",
+        "1",
+        "-filter_threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,flv,asf,ogg,flac,mp3,wav",
+        "-t",
+        &d.to_string(),
+        "-i",
+    ])
+    .arg(path);
+    let filters = format!(
+        "aresample=48000:async=1:first_pts=0,asetnsamples=n={block}:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-"
+    );
+    cmd.args([
+        "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", &filters, "-f", "null", "-",
+    ]);
+    let mut levels = Vec::with_capacity(count);
+    run(&mut cmd, stop, Some(Duration::from_secs(75)), |line| {
+        if levels.len() < count
+            && let Some(value) = line.strip_prefix("lavfi.astats.Overall.RMS_level=")
+            && let Ok(db) = value.parse::<f32>()
+        {
+            // Keep a fixed scale across clips. -60 dBFS and below is flat.
+            levels.push(if db.is_finite() {
+                ((db + 60.) / 60.).clamp(0., 1.).powi(2)
+            } else {
+                0.
+            });
+        }
+    })
+    .ok()?;
+    if levels.is_empty() {
+        return None;
+    }
+    levels.resize(count, 0.);
+    Some(levels)
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ public final class Main extends Activity {
     private String destination="Downloads/Kitclip";
     private Controls.Action paste,action,reset;
     private Controls.Format video,sound,transcript;
-    private Controls.Action openFile,h3;
+    private Controls.Action openFile;
     private Button vocals,replay;
     private TextView estimate,qualityLabel,hint,queueText;
     private ProgressBar progress;
@@ -51,13 +51,10 @@ public final class Main extends Activity {
     private Preview preview;
     private final ExecutorService previews=Executors.newSingleThreadExecutor();
     private final ArrayList<Entry> batch=new ArrayList<>();
-    private LinearLayout normal,profile,queue;
-    private final Button[] rotations=new Button[4],locks=new Button[4];
+    private LinearLayout normal,queue;
     private File session;
-    private int rotate,rate,retries=2;
-    private boolean asText,instrumental,metadata,oldAudio,oldText,oldMusic;
-    private double oldStart,oldEnd;
-    private int oldIndex;
+    private int rate,retries=2;
+    private boolean asText,instrumental,metadata;
     private String videoExt="mp4",audioExt="mp3";
     private long began;
     private final Runnable timer=new Runnable(){
@@ -186,7 +183,6 @@ public final class Main extends Activity {
 
     private void render(){
         double a=trim==null?0:trim.start, b=trim==null?0:trim.end;
-        boolean wasH3=trim!=null&&trim.h3;int lock=trim==null?0:trim.locked;
         if(player!=null)player.stop();
         String existing=link==null?url:link.getText().toString();
         String message=status==null?"":status.getText().toString();
@@ -257,7 +253,7 @@ public final class Main extends Activity {
         openFile=ui.new Action(null,Mark.FOLDER,false,this::pick);
         openFile.setContentDescription("Open local video or audio");openFile.setTooltipText("Open file");
         row.addView(openFile,dp(48),dp(48));
-        player=add(source,new Player(this),144,5);
+        player=add(source,new Player(this,ui),144,5);
         LinearLayout metadata=add(source,stack(false),-1,3);
         metadata.setPadding(dp(1),0,dp(1),dp(4));
         headline=text("",15,ui.fg,true);
@@ -281,8 +277,7 @@ public final class Main extends Activity {
         if(narrow)flex(cap,new View(this),1,0);else flex(cap,selected,-1,0);
         reset=ui.new Action("Reset",Mark.RESET,false,()->{unfocus();trim.reset(info.duration);refresh();});
         cap.addView(reset,-2,dp(48));
-        trim=add(editor,new Timeline(this,ui.accent,ui.card,ui.line,this::rangeChanged),76,0);
-        trim.h3=wasH3;trim.locked=lock;trim.rotation=rotate;
+        trim=add(editor,new Timeline(this,ui.accent,ui.card,ui.line,this::rangeChanged),96,0);
         trim.seek=()->{
             if(preview!=null){player.stop();preview.seek(trim.left?trim.start:trim.end,!trim.left);}
         };
@@ -296,9 +291,7 @@ public final class Main extends Activity {
         replay=add(editor,ui.row("Most replayed",Mark.CUT,Mark.NEXT,()->trim.jump(info.peak)),48,2);
 
         LinearLayout options=panel(body);
-        LinearLayout titleRow=add(options,stack(false),48,0);
-        flex(titleRow,text("Download options",16,ui.fg,true),48,0);
-        h3=ui.new Action("H3",null,false,this::toggleH3);titleRow.addView(h3,dp(66),dp(48));
+        add(options,text("Download options",16,ui.fg,true),28,0);
         normal=add(options,stack(true),-1,0);
         LinearLayout formats=add(normal,stack(false),-1,3);
         video=ui.new Format("Video","MP4",()->mode(false));
@@ -312,24 +305,6 @@ public final class Main extends Activity {
         }),48,0);
         hint=add(normal,text("",13,ui.sub,false),-1,5);
         advanced=add(normal,ui.row("Advanced options",Mark.SLIDERS,Mark.NEXT,this::advancedOptions),48,0);
-        profile=add(options,stack(true),-1,0);
-        add(profile,text("Rotate",14,ui.fg,true),-1,4);
-        LinearLayout rr=add(profile,stack(false),48,2);
-        add(profile,text("Length",14,ui.fg,true),-1,6);
-        LinearLayout ll=add(profile,stack(false),48,2);
-        for(int i=0;i<4;i++){
-            final int index=i;
-            rotations[i]=ui.new Action((90*i)+"°",null,false,()->{
-                rotate=index*90;trim.rotation=rotate;player.stop();trim.invalidate();refresh();
-            });
-            locks[i]=ui.new Action((5+i)+"s",null,false,()->{
-                trim.locked=trim.locked==index+5?0:index+5;
-                if(trim.locked!=0)trim.move(true,trim.start);
-                trim.invalidate();refresh();
-            });
-            flex(rr,rotations[i],48,i==0?0:6);flex(ll,locks[i],48,i==0?0:6);
-        }
-        add(profile,text("H.264  ·  24 fps  ·  Up to 720p",13,ui.sub,false),-1,4);
         estimate=add(options,text("",13,ui.sub,false),-1,4);
         LinearLayout footer=add(options,stack(false),-1,6);
         options.setPadding(0,dp(7),0,0);
@@ -374,9 +349,9 @@ public final class Main extends Activity {
         updating=true;
         from.setText(stampValue(trim.start));to.setText(stampValue(trim.end));
         updating=false;
-        selected.setText(trim.h3?Math.round((trim.end-trim.start)*24)+" frames":trim.clipped()?Core.time(trim.end-trim.start)+" selected":"Full length");
+        selected.setText(trim.clipped()?Core.time(trim.end-trim.start)+" selected":"Full length");
         showEstimate();
-        boolean canReset=!saving && (trim.clipped()||trim.locked>0);
+        boolean canReset=!saving && trim.clipped();
         if(reset.isEnabled()!=canReset){reset.setEnabled(canReset);ui.style(reset,false);}
         if(checking || offer){
             action.setIcon(checking?Mark.CANCEL:Mark.RESET);
@@ -387,17 +362,17 @@ public final class Main extends Activity {
         String verb=info!=null&&info.local!=null?"Save ":"Download ";
         action.setText(engine!=null?"Cancel":!next.isEmpty()?"Read shared link":info==null?"Read link":
             !batch.isEmpty()?remaining()==0?"Finished":saved!=null?"Resume queue":"Download all":
-            trim.h3?"Save H3 clip":asText?"Save transcript":instrumental?"Save instrumental":
+            asText?"Save transcript":instrumental?"Save instrumental":
             trim.clipped()?verb+"clip":audio?verb+audioExt.toUpperCase(java.util.Locale.ROOT):verb+"video");
     }
     private int remaining(){int n=0;for(Entry row:batch)if(row.media!=null&&row.saved==null)n++;return n;}
     private String stampValue(double n){
-        return trim.locked==0?Core.time(n):Core.time(Math.round(n)).replace(".00","");
+        return Core.time(n);
     }
     private void showEstimate(){
         if(estimate==null)return;
         estimate.setVisibility(View.GONE);
-        if(info==null||trim.h3||asText||!batch.isEmpty())return;
+        if(info==null||asText||!batch.isEmpty())return;
         long n=info.estimate(job(info));
         if(n>0){estimate.setText("≈ "+Engine.size(n));estimate.setVisibility(View.VISIBLE);}
     }
@@ -411,21 +386,12 @@ public final class Main extends Activity {
         length.setText(ready?(info.duration>0?Core.time(info.duration):"Full length only"):"");
         editor.setVisibility(ready&&!group&&info.duration>0?View.VISIBLE:View.GONE);
         player.preview=preview;trim.preview=preview;
-        trim.heat=ready?info.heat:new double[0];
         player.setEnabled(!saving);
         player.setVisibility(ready&&!group&&info.video?View.VISIBLE:View.GONE);
         if(ready&&preview!=null)player.drawStill();else player.poster.setImageDrawable(null);
         replay.setVisibility(ready&&info.peak>=0?View.VISIBLE:View.GONE);replay.setEnabled(!saving);
         queue.setVisibility(group?View.VISIBLE:View.GONE);
         if(group)drawQueue();
-        h3.setEnabled(ready&&!group&&info.video&&info.duration>=56/24.-.000001&&!saving);
-        h3.setVisibility(group?View.GONE:View.VISIBLE);ui.style(h3,trim.h3);
-        normal.setVisibility(trim.h3?View.GONE:View.VISIBLE);profile.setVisibility(trim.h3?View.VISIBLE:View.GONE);
-        if(trim.h3)for(int i=0;i<4;i++){
-            rotations[i].setEnabled(!saving);ui.style(rotations[i],rotate==i*90);
-            locks[i].setEnabled(!saving&&Core.snap(trim.duration,true,0,trim.duration,5+i)!=null);
-            ui.style(locks[i],trim.locked==i+5);
-        }
         video.update(!audio&&!asText,ready&&(group||info.video)&&!saving);
         sound.update(audio&&!asText,ready&&(group||info.audio)&&!saving);
         transcript.update(asText,ready&&(group||info.audio)&&!saving);
@@ -466,32 +432,16 @@ public final class Main extends Activity {
     private Engine.Job job(Engine.Info m){
         Engine.Job j=new Engine.Job();
         boolean group=!batch.isEmpty();
-        j.h3=trim.h3&&!group;j.rotation=rotate;
-        j.text=!j.h3&&asText;j.instrumental=!j.h3&&instrumental;
-        j.audio=!j.h3&&(audio||!m.video);
-        j.quality=j.h3||qualityIndex>=choices().length?"Best available":choices()[qualityIndex];
+        j.text=asText;j.instrumental=instrumental;
+        j.audio=(audio||!m.video);
+        j.quality=qualityIndex>=choices().length?"Best available":choices()[qualityIndex];
         if(group&&!j.audio&&!java.util.Arrays.asList(m.heights).contains(j.quality))j.quality="Best available";
         j.container=j.audio?audioExt:videoExt;j.folder=outputFolder;
         j.name=group?"":fileName;
-        j.fast=!j.h3&&fast&&!j.audio;
-        j.metadata=metadata&&!j.h3;j.rate=rate;j.retries=retries;
-        if(!group&&(j.h3||trim.clipped())){j.start=trim.start;j.end=trim.end;}
+        j.fast=fast&&!j.audio;
+        j.metadata=metadata;j.rate=rate;j.retries=retries;
+        if(!group&&(trim.clipped())){j.start=trim.start;j.end=trim.end;}
         return j;
-    }
-    private void toggleH3(){
-        unfocus();player.stop();
-        if(!trim.h3){
-            oldAudio=audio;oldText=asText;oldMusic=instrumental;oldStart=trim.start;oldEnd=trim.end;oldIndex=qualityIndex;
-            asText=audio=instrumental=false;qualityIndex=0;rotate=0;
-            trim.h3=true;trim.locked=0;
-            double[] span=Core.snap(trim.duration,false,Math.min(trim.end,trim.start+345/24.),trim.start,0);
-            if(span==null){trim.h3=false;return;}
-            trim.start=span[0];trim.end=span[1];
-        }else{
-            trim.h3=false;trim.locked=0;rotate=0;trim.start=oldStart;trim.end=oldEnd;
-            audio=oldAudio;asText=oldText;instrumental=oldMusic;qualityIndex=oldIndex;
-        }
-        trim.rotation=rotate;trim.invalidate();refresh();player.drawStill();
     }
     private void timeField(LinearLayout times,String label,EditText input,int gap,boolean stackLabel){
         LinearLayout pair=stack(stackLabel);
@@ -719,8 +669,8 @@ public final class Main extends Activity {
         if(preview!=null){preview.close();preview=null;}
         File old=session;session=null;
         if(old!=null)previews.execute(()->Engine.clean(old));
-        batch.clear();info=null;qualityIndex=rotate=0;
-        asText=instrumental=audio=trim.h3=false;trim.locked=trim.rotation=0;
+        batch.clear();info=null;qualityIndex=0;
+        asText=instrumental=audio=false;
         trim.duration=trim.start=trim.end=0;trim.preview=null;fileName="";
     }
     private void accept(String text){
@@ -815,7 +765,7 @@ public final class Main extends Activity {
         handler.post(()->{
             if(task!=engine){Engine.clean(dir);return;}
             session=dir;engine=null;info=data;audio=!data.video;
-            if(data.video&&data.duration>0){
+            if((data.video||data.audio)&&data.duration>0){
                 Preview current=new Preview(info,new Engine(this,s->{}),dir,previews,()->{
                     if(preview!=null&&preview.info==data){player.drawStill();trim.invalidate();}
                 });
@@ -869,8 +819,8 @@ public final class Main extends Activity {
                 JSONObject job=new JSONObject().put("url",url).put("download",info!=null)
                     .put("name",fileName).put("audio",audio).put("fast",fast)
                     .put("quality",choices()[qualityIndex]).put("start",trim.start)
-                    .put("end",trim.clipped()||trim.h3?trim.end:0)
-                    .put("h3",trim.h3).put("rotate",rotate).put("lock",trim.locked).put("text",asText).put("music",instrumental)
+                    .put("end",trim.clipped()?trim.end:0)
+                    .put("text",asText).put("music",instrumental)
                     .put("vExt",videoExt).put("aExt",audioExt).put("metadata",metadata).put("rate",rate).put("retries",retries);
                 Updates.pending(this).edit().putLong("created",System.currentTimeMillis())
                     .putLong("version",Updates.version(this)).putString("job",job.toString()).apply();
@@ -906,8 +856,6 @@ public final class Main extends Activity {
         }
         qualityIndex=q;
         if(b>0){trim.move(false,b);trim.move(true,a);}
-        if(job.optBoolean("h3")&&info.video&&b>0){toggleH3();rotate=trim.rotation=job.optInt("rotate");
-            trim.locked=job.optInt("lock");trim.start=a;trim.end=b;}
         refresh();perform();
     }
     private void perform(){

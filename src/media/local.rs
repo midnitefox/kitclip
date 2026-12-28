@@ -136,7 +136,6 @@ pub fn export(
     };
     if opts.format == Format::Video
         && !opts.advanced.fast_cut
-        && opts.advanced.h3.is_none()
         && (!media.details.direct || opts.clip.is_some())
         && super::use_nvenc(height, stop)
     {
@@ -159,17 +158,6 @@ fn encode(
     let remote = media.details.direct;
     if !remote && !path.is_file() {
         return Err("The original video is no longer available.".into());
-    }
-    if opts.advanced.h3.is_some() {
-        return super::h3::export(
-            path,
-            opts.clip.map_or(0., |r| r.start),
-            media,
-            &opts,
-            folder,
-            stop,
-            progress,
-        );
     }
     if let Some(range) = opts.clip {
         validate_clip(media, range)?;

@@ -54,7 +54,35 @@ final class Preview {
         return Core.paste((f==null?m:f).optString("url",""));
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean measuring=new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile Waveform meter;
+    float[] levels;
+    float reveal;
+    private android.animation.ValueAnimator animator;
+    private void measure(File file,String id){
+        if(closed||!info.audio||(file==null&&id==null)||!measuring.compareAndSet(false,true))return;
+        Waveform wave=new Waveform(engine.app);
+        meter=wave;
+        new Thread(()->{
+            if(closed)return;
+            try{
+                float[] data=wave.read(info,file,id);
+                if(data==null)return;
+                ui.post(()->{
+                    if(closed)return;
+                    levels=data;
+                    if(!android.animation.ValueAnimator.areAnimatorsEnabled()){reveal=1;display.update();return;}
+                    animator=android.animation.ValueAnimator.ofFloat(0,1);
+                    animator.setDuration(380);
+                    animator.addUpdateListener(a->{reveal=(float)a.getAnimatedValue();display.update();});
+                    animator.start();
+                });
+            }catch(Exception ignored){} // A missing waveform never blocks editing.
+        },"clip-audio").start();
+    }
     void begin(){
+        if(info.audio)measure(info.local,info.local==null?Waveform.smallest(info):null);
+        if(!info.video)return;
         worker.execute(()->{
             try{
                 if(info.local==null){
@@ -68,6 +96,7 @@ final class Preview {
                 }
                 engine.check();ready=true;
                 if(info.preview!=null){
+                    measure(info.preview,null);
                     MediaMetadataRetriever r=new MediaMetadataRetriever();
                     try{
                         r.setDataSource(info.preview.getPath());
@@ -205,6 +234,8 @@ final class Preview {
     }
     void close(){
         closed=true;serial++;engine.cancel();
+        if(animator!=null)animator.cancel();
+        if(meter!=null)meter.reader.cancel();
         if(pending!=null)ui.removeCallbacks(pending);
     }
 }

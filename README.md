@@ -2,7 +2,7 @@
 
 Trim a recording, save a playlist, export audio or make a transcript from a link or local video. Both apps include yt-dlp and FFmpeg.
 
-**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2/Kitclip-Android-arm64-v8a-4.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2)
+**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.1/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.1/Kitclip-Android-arm64-v8a-5.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.1)
 
 | Light | Dark |
 |:---:|:---:|
@@ -33,14 +33,11 @@ Drag the markers or edit the times, preview the selection and click **Save clip*
 
 For a fixed installation, `scripts/Register-OpenWith.ps1 -Executable <path-to-Kitclip.exe>` adds the current user's Explorer entries without changing default players. The portable app makes no registry changes on launch.
 
-### MiniMax H3 preset
+### Finding the right moment
 
-After loading a local file or a link, select **H3** in the options panel. Choose **0°, 90°, 180° or 270°** to rotate clockwise from the original display orientation. The preview turns immediately. The exported frames include the rotation, so players and H3 see the same orientation. Adjust the markers and check the duration and frame count before choosing **Save H3 clip**. Turning H3 off restores your original range and format choices. Kitclip prepares the target video locally and leaves the character swap to your workflow.
+Use the scene thumbnails to find the shot you want. The bars above the timeline show loudness. Taller bars mean louder audio. On Windows, hover over the filmstrip or drag a handle for a frame preview. On Android, drag a handle to inspect the cut. **Most replayed** jumps to a popular section if the site supplies that information.
 
-- Under **Rotate**, select **5s**, **6s**, **7s** or **8s** to lock the duration. Drag anywhere on the timeline to move the whole selection. Click the selected length again to unlock the markers. The labels show rounded seconds. Exports use the nearest compatible lengths of 124, 141, 175 or 192 frames respectively. A length is unavailable if it would exceed the source duration.
-- The timeline snaps to **56–345 frames** at 24 fps (about 2.33–14.38 seconds). These are the lengths in the [MiniMax H3 reference window](https://github.com/MiniMax-AI/MiniMax-H3/blob/main/README.md) that satisfy [ComfyUI’s frame-count rule](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy_extras/nodes_minimax_h3.py). Longer selections start with the longest usable clip. Move either marker to adjust it.
-- The picture fits a 720p limit with canvas dimensions in multiples of 32. Full HD landscape becomes 1248 × 704, portrait becomes 704 × 1248, and square footage fits 704 × 704. Small borders preserve framing. Kitclip keeps the original playback speed.
-- The output is an H.264 MP4 with a `_H3` suffix, CRF 16, YUV 4:2:0 and stereo AAC at 32 kHz when audio is present. Load it at 24 fps and use the displayed frame count for the matching H3 length.
+Kitclip reads audio in the background. It uses your local recording, a cached preview or a temporary low-bitrate audio track of up to 40 MiB. It removes that temporary track after analysis. A source without accessible audio can still be clipped.
 
 ### Online media
 
@@ -79,7 +76,7 @@ The queue handles one full file at a time. Cancel keeps completed files. Sizes m
 
 Kitclip uses storyboard images when supplied. For short videos it can fetch a temporary video file of up to 40 MiB as soon as you paste a link. This lets the timeline, playback and exact frame previews share a local file. A preview can also supply a precise cut if it matches the full-quality selection. Switching sources or closing the app releases the temporary file. Hover frames stay in memory for the current video.
 
-On Windows, Kitclip can use an installed Node.js runtime for link extraction and the bundled QuickJS runtime for portable use. Eligible high-resolution video cuts can use NVIDIA hardware encoding with CPU fallback. Android can use MediaCodec on supported hardware for high-resolution local cuts. Output file sizes can differ by encoder. H3 keeps its fixed frame and encoding settings.
+On Windows, Kitclip can use an installed Node.js runtime for link extraction and the bundled QuickJS runtime for portable use. Eligible high-resolution video cuts can use NVIDIA hardware encoding with CPU fallback. Android can use MediaCodec on supported hardware for high-resolution local cuts. Output file sizes can differ by encoder.
 
 **Transcript** produces a plain text file. **Audio → Remove vocals** produces a 192 kbps instrumental MP3. Kitclip downloads a verified Whisper Tiny (117 MB) or Spleeter (36 MB) model on first use. Windows also downloads the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runtime (16 MB). Android includes the runtime in the APK. The tools process audio locally. Speech recognition and vocal separation are approximate. Review the result, particularly around pauses or overlapping voices.
 
@@ -87,7 +84,7 @@ Live and upcoming streams are unsupported. Trimming requires a known duration. P
 
 ## Development
 
-The [Android build](android/README.md) shares its link parsing, time markers, H3 frame rules and sizing with Windows through Rust. See the [Android component notices](android/NOTICES.md) for source links and licenses.
+The [Android build](android/README.md) shares link parsing and timeline rules with Windows through Rust. See the [Android component notices](android/NOTICES.md) for source links and licenses.
 
 The Windows app draws its own controls and window frame using Win32 and GDI+. It uses Windows fonts and native editing and folder selection. Rendering and input handling share the same layout.
 

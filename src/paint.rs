@@ -391,12 +391,214 @@ impl Canvas {
             GdipResetClip(self.g);
         }
     }
+    pub fn tint(&self, b: Rect, radius: i32, color: u32, opacity: f32) {
+        let alpha = (opacity.clamp(0., 1.) * 255.).round() as u32;
+        if alpha == 0 {
+            return;
+        }
+        unsafe {
+            GdipSetSolidFillColor(self.brush, alpha << 24 | color);
+            if radius > 0 {
+                let path = Shape::round(b, radius);
+                GdipFillPath(self.g, self.brush.cast(), path.0);
+            } else {
+                GdipFillRectangleI(self.g, self.brush.cast(), b.x, b.y, b.w, b.h);
+            }
+        }
+    }
     pub fn shade(&self, b: Rect, alpha: u32) {
         unsafe {
             GdipSetSolidFillColor(self.brush, alpha << 24);
             GdipFillRectangleI(self.g, self.brush.cast(), b.x, b.y, b.w, b.h);
         }
     }
+    // All timeline paths use logical coordinates, just like the hit rectangles.
+    pub fn timestamp(&mut self, b: Rect, text: &str, size: i32, color: u32) {
+        // Center the UI font's digits in equal cells so scrubbing never
+        // shifts the separators. Punctuation uses a narrower advance.
+        let advance = |ch: u8| {
+            if ch == b':' || ch == b'.' {
+                size as f32 * 0.28
+            } else {
+                size as f32 * 0.58
+            }
+        };
+        let width: f32 = text.bytes().map(advance).sum();
+        if width > b.w as f32 {
+            self.text(b, text, size, false, color, CENTER);
+            return;
+        }
+        let mut layout = b.layout();
+        layout.Width = (size * 2) as f32;
+        let mut x = b.cx() as f32 - width / 2.;
+        let font = self.font((size >= 16) as u8, size);
+        unsafe {
+            GdipSetStringFormatAlign(self.fmt, CENTER);
+            for ch in text.bytes() {
+                let step = advance(ch);
+                layout.X = x + (step - layout.Width) * 0.5;
+                let digit = u16::from(ch);
+                GdipDrawString(
+                    self.g,
+                    &digit,
+                    1,
+                    font,
+                    &layout,
+                    self.fmt,
+                    self.brush(color),
+                );
+                x += step;
+            }
+        }
+    }
+
+    pub fn outline(&self, b: Rect, radius: i32, width: f32, color: u32) {
+        let path = Shape::round(b, radius);
+        unsafe {
+            GdipSetPenColor(self.pen, OPAQUE | color);
+            GdipSetPenWidth(self.pen, width);
+            GdipDrawPath(self.g, self.pen, path.0);
+        }
+    }
+
+    pub fn shadow(&self, b: Rect, radius: i32) {
+        // Only paint outside the subject. In particular, selection shadows
+        // must never darken the footage inside the two handles.
+        let state = self.save_state();
+        let inside = Shape::round(b, radius);
+        unsafe {
+            GdipSetClipPath(self.g, inside.0, CombineModeExclude);
+            for (spread, alpha) in [(6, 9), (4, 14), (2, 25), (1, 34)] {
+                let mut layer = b.inset(-spread, -spread);
+                layer.y += 1;
+                let path = Shape::round(layer, radius + spread);
+                GdipSetSolidFillColor(self.brush, alpha << 24);
+                GdipFillPath(self.g, self.brush.cast(), path.0);
+            }
+        }
+        self.restore(state);
+    }
+
+    // Draw the silhouette directly. The visual center of a triangle is a
+    // third of its width from the straight edge, not its bounding-box center.
+    pub fn playback(&self, b: Rect, playing: bool, bg: u32, fg: u32) {
+        let (x, y) = (b.cx(), b.cy());
+        self.fill(b, b.w / 2, bg);
+        if playing {
+            for offset in [-6, 2] {
+                self.fill(r(x + offset, y - 8, 4, 16), 2, fg);
+            }
+            return;
+        }
+        let path = Shape::new();
+        let state = self.save_state();
+        unsafe {
+            GdipTranslateWorldTransform(self.g, x as f32, y as f32, MatrixOrderPrepend);
+            GdipAddPathLine(path.0, -5., -7.2, -5., 7.2);
+            GdipAddPathBezier(path.0, -5., 7.2, -5., 8.5, -4., 9., -2.9, 8.35);
+            GdipAddPathLine(path.0, -2.9, 8.35, 9.1, 1.2);
+            GdipAddPathBezier(path.0, 9.1, 1.2, 10.2, 0.6, 10.2, -0.6, 9.1, -1.2);
+            GdipAddPathLine(path.0, 9.1, -1.2, -2.9, -8.35);
+            GdipAddPathBezier(path.0, -2.9, -8.35, -4., -9., -5., -8.5, -5., -7.2);
+            GdipClosePathFigure(path.0);
+            GdipFillPath(self.g, self.brush(fg), path.0);
+        }
+        self.restore(state);
+    }
+
+    pub fn flame(&self, b: Rect, color: u32) {
+        let path = Shape::new();
+        let state = self.save_state();
+        unsafe {
+            GdipTranslateWorldTransform(self.g, b.cx() as f32, b.cy() as f32, MatrixOrderPrepend);
+            GdipAddPathBezier(path.0, -1., -8., 0., -4., -4., -3., -3., 0.);
+            GdipAddPathBezier(path.0, -3., 0., -4., 0., -4.5, -1., -5., -2.);
+            GdipAddPathBezier(path.0, -5., -2., -8., 2., -5., 7., 0., 7.);
+            GdipAddPathBezier(path.0, 0., 7., 7., 7., 9., -2., -1., -8.);
+            GdipClosePathFigure(path.0);
+            GdipAddPathBezier(path.0, 0., 0., -3., 3., -3., 5.5, 0., 5.5);
+            GdipAddPathBezier(path.0, 0., 5.5, 3., 5.5, 3., 3., 0., 0.);
+            GdipClosePathFigure(path.0);
+            GdipFillPath(self.g, self.brush(color), path.0);
+        }
+        self.restore(state);
+    }
+
+    pub fn reset_arrow(&self, b: Rect, color: u32) {
+        let (x, y) = (b.cx() as f32, b.cy() as f32);
+        unsafe {
+            GdipSetPenWidth(self.pen, 1.5);
+            GdipSetPenColor(self.pen, OPAQUE | color);
+            GdipDrawArc(self.g, self.pen, x - 6.4, y - 6.4, 12.8, 12.8, 200., 299.);
+            GdipDrawLine(self.g, self.pen, x - 6., y - 2., x - 6., y - 6.5);
+            GdipDrawLine(self.g, self.pen, x - 6., y - 2., x - 1.5, y - 2.);
+        }
+    }
+
+    // Draw at device resolution: exactly one lit pixel followed by a one-pixel
+    // gap even at fractional Windows scaling. Re-bin on resize, never re-decode.
+    pub fn waveform(
+        &self,
+        b: Rect,
+        levels: &[f32],
+        selection: (i32, i32),
+        colors: (u32, u32),
+        reveal: f32,
+    ) {
+        if b.w <= 0 || b.h <= 0 {
+            return;
+        }
+        let px = |n: i32| (n * self.dpi as i32 + 48) / 96;
+        let (left, right, top, bottom) = (px(b.x), px(b.right()), px(b.y), px(b.bottom()));
+        let center = (top + bottom) / 2;
+        let extent = ((bottom - top - 1) / 2) as f32 * reveal.clamp(0., 1.);
+        let count = ((right - left + 1) / 2) as usize;
+        let mut dim = Vec::with_capacity(count);
+        let mut bright = Vec::with_capacity(count);
+        let selected = px(selection.0)..px(selection.1);
+        if !levels.is_empty() && extent > 0. {
+            for i in 0..count {
+                let lo = i * levels.len() / count;
+                let hi = ((i + 1) * levels.len() / count).max(lo + 1);
+                // Preserve brief sounds even if several analysis windows map to a pixel.
+                let value = levels[lo..hi].iter().copied().fold(0., f32::max);
+                let half = (value * extent).round() as i32;
+                if half < 1 {
+                    continue;
+                }
+                let x = left + 2 * i as i32;
+                let bars = if selected.contains(&x) {
+                    &mut bright
+                } else {
+                    &mut dim
+                };
+                bars.push(RectF {
+                    X: x as f32,
+                    Y: (center - half) as f32,
+                    Width: 1.,
+                    Height: (half * 2 + 1) as f32,
+                });
+            }
+        }
+        let state = self.save_state();
+        unsafe {
+            GdipResetWorldTransform(self.g);
+            GdipSetSmoothingMode(self.g, SmoothingModeNone);
+            GdipSetSolidFillColor(self.brush, 0x65000000 | colors.0);
+            GdipFillRectangleI(self.g, self.brush.cast(), left, center, right - left, 1);
+            for (bars, color) in [
+                (&dim, 0xad000000 | colors.0),
+                (&bright, 0xf4000000 | colors.1),
+            ] {
+                if !bars.is_empty() {
+                    GdipSetSolidFillColor(self.brush, color);
+                    GdipFillRectangles(self.g, self.brush.cast(), bars.as_ptr(), bars.len() as i32);
+                }
+            }
+        }
+        self.restore(state);
+    }
+
     pub fn text(&mut self, b: Rect, s: &str, size: i32, bold: bool, color: u32, align: i32) {
         self.glyphs(b, s, size, bold as u8, color, align);
     }
@@ -566,44 +768,24 @@ impl Canvas {
             );
         }
     }
-    pub fn frame(
-        &self,
-        area: Rect,
-        frame: &crate::preview::Frame,
-        rotation: crate::media::h3::Rotation,
-    ) {
-        use crate::media::h3::Rotation;
+    pub fn frame(&self, area: Rect, frame: &crate::preview::Frame) {
         let (sx, sy, sw, sh) = frame.picture_rect();
-        let (width, height) = if rotation.swaps_axes() {
-            (sh, sw)
-        } else {
-            (sw, sh)
-        };
+        let (width, height) = (sw, sh);
         let scale = (area.w as f32 / width as f32).min(area.h as f32 / height as f32);
         let w = (width as f32 * scale).round() as i32;
         let h = (height as f32 * scale).round() as i32;
         let b = r(area.cx() - w / 2, area.cy() - h / 2, w, h);
-        // Destination of the original top-left, top-right and bottom-left.
-        // Changing the mapping rotates even paused frames without another seek.
-        let tl = Point { X: b.x, Y: b.y };
-        let tr = Point {
-            X: b.right(),
-            Y: b.y,
-        };
-        let br = Point {
-            X: b.right(),
-            Y: b.bottom(),
-        };
-        let bl = Point {
-            X: b.x,
-            Y: b.bottom(),
-        };
-        let points = match rotation {
-            Rotation::Deg0 => [tl, tr, bl],
-            Rotation::Deg90 => [tr, br, tl],
-            Rotation::Deg180 => [br, bl, tr],
-            Rotation::Deg270 => [bl, tl, br],
-        };
+        let points = [
+            Point { X: b.x, Y: b.y },
+            Point {
+                X: b.right(),
+                Y: b.y,
+            },
+            Point {
+                X: b.x,
+                Y: b.bottom(),
+            },
+        ];
         let mut img = null_mut();
         unsafe {
             GdipCreateBitmapFromScan0(

@@ -10,11 +10,8 @@ final class Timeline extends View {
     private final float unit;
     private final Runnable changed;
     double start, end, duration;
-    boolean left,dragging,h3;
-    int locked,rotation;
+    boolean left,dragging;
     Preview preview;
-    double[] heat=new double[0];
-    private double grab;
     Runnable seek;
 
     Timeline(Context context,int accent,int card,int line,Runnable changed){
@@ -23,47 +20,45 @@ final class Timeline extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
     void reset(double seconds){
-        duration=seconds;start=0;end=seconds;locked=0;
-        if(h3){move(false,Math.min(seconds,345/24.));return;}
+        duration=seconds;start=0;end=seconds;
         changed.run();invalidate();
     }
     boolean clipped(){return start>0 || end<duration;}
     void move(boolean first,double t){
         if(duration<=0||!Double.isFinite(t))return;
-        if(h3){
-            double[] pair=Core.snap(duration,first,t,first?end:start,locked);
-            if(pair==null)return;
-            start=pair[0];end=pair[1];
-        }else{
-            double pos=Core.marker(first,t,first?end:start,duration);
-            if(first)start=pos;else end=pos;
-        }
+        double pos=Core.marker(first,t,first?end:start,duration);
+        if(first)start=pos;else end=pos;
         left=first;
         changed.run();invalidate();
         if(seek!=null)seek.run();
     }
     void jump(double peak){
-        double len=h3||clipped()?end-start:Math.min(30,duration);
+        double len=clipped()?end-start:Math.min(30,duration);
         double at=Math.max(0,Math.min(duration-len,peak-len/2));
-        if(locked>0){move(true,at);return;}
         start=at;move(false,at+len);move(true,start);
     }
     private float x(double t){return 16*unit+(getWidth()-32*unit)*(float)(t/duration);}
     @Override protected void onDraw(Canvas c){
         if(duration<=0)return;
-        float a=x(start),b=x(end),l=x(0),r=x(duration),y=22*unit,z=getHeight()-6*unit;
+        float a=x(start),b=x(end),l=x(0),r=x(duration),y=40*unit,z=getHeight()-6*unit;
         ink.setStyle(Paint.Style.FILL);ink.setColor(line);
-        if(locked==0){
-            for(int i=0;i<heat.length;i++){
-                float px=l+i*(r-l)/heat.length,step=(r-l)/heat.length;
-                ink.setColor(accent);ink.setAlpha(140);
-                c.drawRect(px,y-unit*(float)(3+heat[i]*14),px+step,y-2*unit,ink);
+        if(preview!=null&&preview.info.audio){
+            float center=Math.round(19*unit)+.5f;
+            ink.setStrokeWidth(1);ink.setAntiAlias(false);
+            ink.setColor(line);c.drawLine(l,center,r,center,ink);
+            float[] samples=preview.levels;
+            int n=(int)(r-l)/2;
+            if(samples!=null&&samples.length>0)for(int i=0;i<n;i++){
+                int start=i*samples.length/n,end=Math.max(start+1,(i+1)*samples.length/n);
+                float value=0;
+                for(int j=start;j<end;j++)value=Math.max(value,samples[j]);
+                int h=Math.round(value*16*unit*preview.reveal);
+                if(h==0)continue;
+                float px=Math.round(l)+2*i;
+                ink.setColor(accent);ink.setAlpha(px<a||px>b?135:245);
+                c.drawRect(px,center-h-.5f,px+1,center+h+.5f,ink);
             }
-        }else{
-            float mid=Math.max(l+16*unit,Math.min(r-16*unit,(a+b)*.5f));
-            ink.setColor(accent);c.drawRoundRect(mid-16*unit,0,mid+16*unit,y-3*unit,6*unit,6*unit,ink);
-            ink.setColor(card);ink.setTextAlign(Paint.Align.CENTER);ink.setTextSize(13*unit);
-            c.drawText(locked+"s",mid,14*unit,ink);
+            ink.setAntiAlias(true);
         }
         ink.setColor(line);c.drawRoundRect(l,y,r,z,6*unit,6*unit,ink);
         float w=(r-l)/12;
@@ -71,9 +66,8 @@ final class Timeline extends View {
             Bitmap tile=preview==null?null:preview.tiles[i];
             float px=l+w*i;
             if(tile!=null){
-                c.save();c.clipRect(px,y,px+w+1,z);c.translate(px+w/2,(y+z)/2);c.rotate(rotation);
-                boolean swap=rotation%180!=0;
-                float s=Math.max((swap?z-y:w)/tile.getWidth(),(swap?w:z-y)/tile.getHeight());
+                c.save();c.clipRect(px,y,px+w+1,z);c.translate(px+w/2,(y+z)/2);
+                float s=Math.max(w/tile.getWidth(),(z-y)/tile.getHeight());
                 c.scale(s,s);c.drawBitmap(tile,-tile.getWidth()/2f,-tile.getHeight()/2f,null);c.restore();
             }else{
                 ink.setColor(card);c.drawRect(px,y,px+unit,z,ink);
@@ -92,16 +86,15 @@ final class Timeline extends View {
         double at=(px-16*unit)/(getWidth()-32*unit)*duration;
         int type=event.getActionMasked();
         if(type==MotionEvent.ACTION_DOWN){
-            left=locked!=0||px<(x(start)+x(end))/2;
+            left=px<(x(start)+x(end))/2;
             dragging=true;
-            grab=locked==0?0:at>=start&&at<=end?at-start:(end-start)/2;
             getParent().requestDisallowInterceptTouchEvent(true);
         }else if(type==MotionEvent.ACTION_UP||type==MotionEvent.ACTION_CANCEL){
             dragging=false;getParent().requestDisallowInterceptTouchEvent(false);
             if(type==MotionEvent.ACTION_CANCEL){invalidate();return true;}
             performClick();
         }else if(type!=MotionEvent.ACTION_MOVE)return true;
-        move(left,at-grab);
+        move(left,at);
         return true;
     }
     @Override public boolean performClick() {

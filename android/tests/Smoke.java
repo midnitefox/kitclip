@@ -191,11 +191,13 @@ public final class Smoke extends Instrumentation {
                 Timeline timeline=view.findViewWithTag("timeline");
                 if(timeline.preview==null)return;
                 int count=0;for(Bitmap image:timeline.preview.tiles)if(image!=null)count++;
-                filled[0]=count==12;
+                boolean sound=false;
+                if(timeline.preview.levels!=null)for(float v:timeline.preview.levels)if(v>0.2f){sound=true;break;}
+                filled[0]=count==12&&sound&&timeline.preview.reveal>=.99f;
             });
         }
         require(filled[0],"timeline incomplete");
-        report.putString("preview","12 frames");
+        report.putString("preview","12 frames and animated audio levels");
         runOnMainSync(()->{
             Timeline t=view.findViewWithTag("timeline");
             float edge=16*t.getResources().getDisplayMetrics().density;
@@ -236,7 +238,7 @@ public final class Smoke extends Instrumentation {
             bmp.recycle();
         }
         if(sample){runOnMainSync(activity::finish);return;}
-        checkH3Controls(view);
+        checkFormatControls(view);
         switchTheme(view,true,true);
         switchTheme(view,false,true);
         switchTheme(view,true,false);
@@ -269,28 +271,8 @@ public final class Smoke extends Instrumentation {
         runOnMainSync(activity::finish);
     }
 
-    private void checkH3Controls(View root){
+    private void checkFormatControls(View root){
         runOnMainSync(()->{
-            Timeline t=root.findViewWithTag("timeline");
-            double before=t.start,after=t.end;
-            find(root,"H3").performClick();
-            require(t.h3,"H3 unavailable");
-            for(int i=0;i<4;i++){
-                find(root,(5+i)+"s").performClick();
-                int frames=new int[]{124,141,175,192}[i];
-                require(t.locked==5+i&&Math.round((t.end-t.start)*24)==frames,"lock duration");
-                find(root,(90*i)+"°").performClick();
-                require(t.rotation==90*i,"rotation");
-                long now=android.os.SystemClock.uptimeMillis();
-                for(int a:new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}){
-                    float pos=a==MotionEvent.ACTION_DOWN?t.getWidth()/2f:t.getWidth()-1;
-                    MotionEvent e=MotionEvent.obtain(now,now+15,a,pos,t.getHeight()/2f,0);
-                    t.dispatchTouchEvent(e);e.recycle();
-                }
-                require(Math.abs(t.end-t.duration)<.0001&&Math.round((t.end-t.start)*24)==frames,"whole bar dragging");
-            }
-            find(root,"H3").performClick();
-            require(!t.h3&&t.locked==0&&t.start==before&&t.end==after,"restore selection");
             find(root,"Transcript\nTXT").performClick();
             require(find(root,"Save transcript")!=null,"transcript action");
             find(root,"Audio\nMP3").performClick();
@@ -298,7 +280,7 @@ public final class Smoke extends Instrumentation {
             require(find(root,"Save instrumental")!=null,"music action");
             find(root,"Video\nMP4").performClick();
         });
-        report.putString("controls","4 lengths, 4 rotations, locked dragging, restore, text and music");
+        report.putString("controls","text and music");
     }
     private void features(Engine e,String url)throws Exception{
         Context app=getTargetContext();
@@ -308,12 +290,6 @@ public final class Smoke extends Instrumentation {
         try{
             Engine.Info local=e.importFile(sample,dir);
             require(local.duration>20.9&&local.audio&&local.video,"local file");
-            for(int i=0;i<4;i++){
-                Engine.Job j=new Engine.Job();j.h3=true;j.rotation=i*90;
-                double[] v=Core.snap(local.duration,true,1,local.duration,i+5);j.start=v[0];j.end=v[1];
-                File result=e.render(local,dir,j);
-                Files.copy(result.toPath(),new File(app.getFilesDir(),"h3-"+i+".mp4").toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            }
             for(String ext:new String[]{"flac","wav","mkv"}){
                 Engine.Job j=new Engine.Job();j.container=ext;j.audio=!ext.equals("mkv");j.start=1;j.end=3;j.fast=!j.audio;
                 require(e.render(local,dir,j).length()>1000,"local "+ext);
@@ -326,7 +302,7 @@ public final class Smoke extends Instrumentation {
                 Uri output=e.save(m,new Engine.Job());
                 app.getContentResolver().delete(output,null,null);
             }
-            report.putString("parity","Local files, H3 x4, MKV, WAV, FLAC, link list, playlist x2");
+            report.putString("parity","Local files, MKV, WAV, FLAC, link list, playlist x2");
         }finally{
             app.getContentResolver().delete(sample,null,null);Engine.clean(dir);
         }

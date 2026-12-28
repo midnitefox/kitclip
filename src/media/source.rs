@@ -91,9 +91,6 @@ impl Media {
                 _ => None,
             };
         }
-        if opts.advanced.h3.is_some() {
-            return None;
-        }
         let bytes = if opts.quality == 0 {
             self.details.size?
         } else {
@@ -186,7 +183,7 @@ fn file(url: &str, stop: &AtomicBool) -> Option<Media> {
     m.duration?;
     m.preview = Some(url.into());
     m.details.direct = true;
-    m.details.plan.direct(url, m.details.size);
+    m.details.plan.direct(url, m.details.size, m.audio_only);
     Some(m)
 }
 

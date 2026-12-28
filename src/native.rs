@@ -202,7 +202,7 @@ impl State {
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(1);
         self.ui.zoom = unsafe { IsZoomed(self.hwnd) != 0 };
-        let canvas = self.canvas.get_or_insert_with(|| Canvas::new(w, h, dpi));
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::screen(w, h, dpi));
         canvas.resize(w, h, dpi);
         view::render(canvas, &mut self.ui, &self.app);
         if !self.edit.is_null() {
@@ -461,6 +461,27 @@ impl State {
                 };
                 self.select_theme(next);
             }
+            AppDaily => {
+                let prefs = &mut a.settings.updates;
+                prefs.app_daily = !prefs.app_daily;
+                if !prefs.app_daily {
+                    prefs.app_tag.clear();
+                    a.app_note = "";
+                    if let Some(stop) = &a.app_check {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    prefs.app_last = 0;
+                }
+                a.persist();
+            }
+            AppRelease if a.app_available() => {
+                let mut browser = Command::new("explorer.exe");
+                if browser.arg(crate::updater::app::PAGE).spawn().is_err() {
+                    a.note("Could not open the Kitclip release page.", true);
+                }
+            }
+            AppRelease => a.check_app(),
             UpdateRetry => a.update(Request::Retry),
             CheckUpdate => a.update(if a.available.is_some() {
                 Request::Install
@@ -717,7 +738,37 @@ impl State {
         };
         a.hover(seek);
         self.set_hover(hit);
-        redraw(self.hwnd);
+        if msg == WM_MOUSEMOVE && self.ui.play_motion_only() {
+            self.redraw_preview();
+        } else {
+            redraw(self.hwnd);
+        }
+    }
+    fn redraw_preview(&self) {
+        let Some(v) = self.ui.bounds(Play) else {
+            return redraw(self.hwnd);
+        };
+        unsafe {
+            let dpi = GetDpiForWindow(self.hwnd).max(1);
+            let invalidate = |area: crate::paint::Rect| {
+                InvalidateRect(
+                    self.hwnd,
+                    &RECT {
+                        left: px(area.x, dpi),
+                        top: px(area.y, dpi),
+                        right: px(area.right(), dpi),
+                        bottom: px(area.bottom(), dpi),
+                    },
+                    0,
+                );
+            };
+            if self.app.playing {
+                invalidate(v.inset(-1, -1));
+                invalidate(self.ui.track.inset(-10, -11));
+            } else {
+                invalidate(crate::paint::r(v.cx() - 26, v.cy() - 26, 52, 52));
+            }
+        }
     }
     fn set_hover(&mut self, hit: Hit) {
         if self.ui.hover != hit {
@@ -993,7 +1044,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                     s.set_hover(Blank);
                     s.app.hover(None);
-                    redraw(hwnd);
+                    if s.ui.play_motion_only() {
+                        s.redraw_preview();
+                    } else {
+                        redraw(hwnd);
+                    }
                     return 0;
                 }
                 WM_CAPTURECHANGED => {
@@ -1033,7 +1088,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     let mut ps = PAINTSTRUCT::default();
                     let dc = BeginPaint(hwnd, &mut ps);
                     if IsIconic(hwnd) == 0 {
-                        s.layout();
+                        // Normal input and resize invalidate the whole window.
+                        // A playback wake only invalidates the picture and timeline.
+                        let fast = ps.rcPaint.top > 0
+                            && s.canvas
+                                .as_mut()
+                                .is_some_and(|c| view::playback_frame(c, &mut s.ui, &s.app));
+                        if !fast {
+                            s.layout();
+                        }
                         if let Some(c) = &s.canvas {
                             c.present(dc)
                         }
@@ -1049,7 +1112,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 WAKE => {
                     let waiting = s.app.waveform.is_none();
                     let mut tiles = s.app.tiles.each_ref().map(Option::is_none);
-                    s.app.pump();
+                    let frames = s.app.pump();
+                    if frames {
+                        s.redraw_preview();
+                        return 0;
+                    }
                     for (missing, cell) in tiles.iter_mut().zip(&s.app.tiles) {
                         *missing &= cell.is_some();
                     }
@@ -1100,11 +1167,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     return 0;
                 }
                 WM_TIMER if w == SLIDE => {
+                    let preview_only = s.ui.play_motion_only();
                     s.ui.tick();
                     if !s.ui.has_motion() {
                         KillTimer(hwnd, SLIDE);
                     }
-                    redraw(hwnd);
+                    if preview_only {
+                        s.redraw_preview();
+                    } else {
+                        redraw(hwnd);
+                    }
                     return 0;
                 }
                 WM_CLOSE => {

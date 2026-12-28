@@ -5,7 +5,7 @@ import android.graphics.drawable.Drawable;
 
 // Draw the small line icons in the current control color at the device density.
 final class Glyph extends Drawable {
-    enum Mark { GEAR, MOON, SUN, FOLDER, LINK, PASTE, RESET, CUT, DOWN, NEXT, SLIDERS,
+    enum Mark { FILM, HEADPHONES, DOCUMENT, GEAR, MOON, SUN, FOLDER, LINK, PASTE, RESET, CUT, DOWN, NEXT, SLIDERS,
                 DOWNLOAD, CANCEL, OPEN, SHARE, CHECK }
     private final Mark mark;
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -32,6 +32,20 @@ final class Glyph extends Drawable {
         c.scale(b.width()/24f,b.height()/24f);
         path.rewind();
         switch(mark){
+            case FILM:
+                c.drawRoundRect(1.5f,3,22.5f,21,3,3,p);
+                for(float x:new float[]{6.5f,17.5f})c.drawLine(x,3,x,21,p);
+                for(int y=9;y<=15;y+=6){c.drawLine(2,y,6,y,p);c.drawLine(18,y,22,y,p);}
+                break;
+            case HEADPHONES:
+                c.drawArc(2,2,22,22,180,180,false,p);
+                c.drawRoundRect(2,12,8,21,2,2,p);c.drawRoundRect(16,12,22,21,2,2,p);
+                break;
+            case DOCUMENT:
+                path.moveTo(4.5f,2);path.lineTo(13,2);path.lineTo(19.5f,8);path.lineTo(19.5f,22);
+                path.lineTo(4.5f,22);path.close();c.drawPath(path,p);
+                c.drawLine(13,2,13,8,p);c.drawLine(13,8,19,8,p);
+                c.drawLine(8,12,16,12,p);c.drawLine(8,16,14,16,p);break;
             case GEAR:
                 for(int i=0;i<40;i++){
                     double a=i*Math.PI/20;

@@ -59,6 +59,37 @@ pub extern "system" fn Java_io_github_midnitefox_kitclip_Core_marker(
     clip::marker(first != 0, requested, other, duration)
 }
 
+#[path = "../../../src/waveform.rs"]
+mod waveform;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_midnitefox_kitclip_Core_bars(
+    env: JNIEnv,
+    _: JClass,
+    source: jni::objects::JFloatArray,
+    columns: i32,
+) -> jni::sys::jfloatArray {
+    let n = env.get_array_length(&source).unwrap_or_default();
+    if !(1..=8192).contains(&n) || !(1..=16384).contains(&columns) {
+        return std::ptr::null_mut();
+    }
+    let mut samples = vec![0.; n as usize];
+    if env
+        .get_float_array_region(&source, 0, &mut samples)
+        .is_err()
+    {
+        return std::ptr::null_mut();
+    }
+    let values = waveform::bars(&samples, columns as usize);
+    let Ok(out) = env.new_float_array(columns) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_float_array_region(&out, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    out.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::clip::*;

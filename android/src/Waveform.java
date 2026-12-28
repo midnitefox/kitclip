@@ -23,9 +23,9 @@ final class Waveform implements Engine.Progress {
         float level=0;
         try{
             float db=Float.parseFloat(line.substring(KEY.length()));
-            if(Float.isFinite(db))level=Math.max(0,Math.min(1,(db+60)/60));
+            if(Float.isFinite(db))level=(float)Math.pow(10,Math.min(0,db)/20.);
         }catch(NumberFormatException ignored){} // Silence is reported as -inf.
-        values[used++]=level*level;
+        values[used++]=level;
     }
     static String smallest(Engine.Info info){
         JSONArray formats=info.meta.optJSONArray("formats");

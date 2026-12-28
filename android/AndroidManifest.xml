@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.midnitefox.kitclip" android:versionName="1.2.1-preview" android:versionCode="5">
+    package="io.github.midnitefox.kitclip" android:versionName="1.2.2-preview" android:versionCode="6">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="Kitclip" android:icon="@drawable/fox" android:theme="@style/Kitclip"

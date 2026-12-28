@@ -201,7 +201,7 @@ impl Scene<'_> {
         self.c.icon(r(b.x + 16, y, 22, 28), "\u{e8c6}", 16, p.fg);
         self.c
             .heading(r(b.x + 44, y, 130, 28), "Clip range", 16, p.fg);
-        let reset = r(b.right() - 47, y - 1, 30, 30);
+        let reset = r(b.x + 128, y - 1, 30, 30);
         let enabled = active && a.clipped();
         if enabled {
             self.control(Reset, reset);
@@ -220,7 +220,7 @@ impl Scene<'_> {
             },
         );
         if has_heat {
-            let btn = r(reset.x - 148, y, 138, 28);
+            let btn = r(reset.right() + 10, y, 138, 28);
             if active {
                 self.control(Replay, btn)
             }
@@ -292,7 +292,11 @@ impl Scene<'_> {
         }
     }
 
-    fn playhead(&self, track: Rect, x: i32) {
+    pub(super) fn playhead(&mut self, track: Rect, x: i32) {
+        if self.a.playing {
+            self.c
+                .remember_head(r(x - 8, track.y - 10, 16, track.h + 15));
+        }
         let (ink, border) = match self.a.settings.theme {
             Color::Dark => (0xffffff, 0x151517),
             Color::Light => (0x111113, 0xffffff),
@@ -306,12 +310,11 @@ impl Scene<'_> {
 
     fn timeline_times(&mut self, b: Rect, active: bool, compact: bool) {
         let (a, p) = (self.a, self.p);
-        let size = a
+        let detail = a
             .media
             .as_ref()
             .and_then(|m| a.estimate(m, &a.options()))
-            .map(|v| format!("  ·  ≈ {}", crate::media::source::size(v)))
-            .unwrap_or_default();
+            .map(|v| ("Estimated file size", crate::media::source::size(v)));
         let y = b.bottom() - if compact { 41 } else { 40 };
         let long = a.duration() >= 3600.;
         let w = if long { 132 } else { 112 };
@@ -338,28 +341,57 @@ impl Scene<'_> {
         } else {
             p.fg
         };
-        if compact {
-            self.c
-                .timestamp(r(b.cx() - 147, y - 4, 294, 23), &length, 18, fg);
-            self.c.text(
-                r(b.cx() - 147, y + 17, 294, 17),
-                &format!("Duration{size}"),
-                12,
-                false,
-                p.sub,
-                CENTER,
-            );
+        // Each caption sits over its own value. Keep the central pair together
+        // even when the start and end fields are far apart on a large display.
+        let offset = if detail.is_some() {
+            if compact { 76 } else { 88 }
         } else {
-            self.c.text(
-                r(b.cx() - 150, y - 22, 300, 19),
-                &format!("Duration{size}"),
-                13,
-                false,
-                p.sub,
-                CENTER,
+            0
+        };
+        let label = if a.clipped() {
+            "Clip duration"
+        } else {
+            "Duration"
+        };
+        let label_y = if compact { y - 4 } else { y - 22 };
+        let value_y = if compact { y + 12 } else { y };
+        let label_h = if compact { 16 } else { 19 };
+        let value_h = if compact { 24 } else { 32 };
+        let caption_size = if compact { 12 } else { 13 };
+        let caption = |x| r(x - 74, label_y, 148, label_h);
+        let value = |x| r(x - 74, value_y, 148, value_h);
+        let duration_x = b.cx() - offset;
+        self.c.text(
+            caption(duration_x),
+            label,
+            caption_size,
+            false,
+            p.sub,
+            CENTER,
+        );
+        self.c.timestamp(
+            value(duration_x),
+            &length,
+            if compact { 17 } else { 20 },
+            fg,
+        );
+        if let Some((key, text)) = detail {
+            let other_x = b.cx() + offset;
+            self.c.fill(
+                r(b.cx(), label_y + 4, 1, if compact { 30 } else { 41 }),
+                0,
+                p.rim,
             );
             self.c
-                .timestamp(r(b.cx() - 140, y, 280, 32), &length, 21, fg);
+                .text(caption(other_x), key, caption_size, false, p.sub, CENTER);
+            self.c.text(
+                value(other_x),
+                &text,
+                if compact { 16 } else { 18 },
+                true,
+                p.fg,
+                CENTER,
+            );
         }
     }
 
@@ -372,7 +404,6 @@ impl Scene<'_> {
         }
         let d = a.duration();
         let active = d > 0. && !a.busy;
-        self.timeline_header(b, a.media.as_ref().and_then(|m| m.peak()).is_some(), active);
         let compact = b.h < 212;
         let header = if compact { 34 } else { 44 };
         let bottom = if compact { 48 } else { 66 };
@@ -387,6 +418,23 @@ impl Scene<'_> {
         } else {
             0
         };
+        self.timeline_header(b, a.media.as_ref().and_then(|m| m.peak()).is_some(), active);
+        if graph > 0 {
+            let y = b.y + if compact { 4 } else { 9 };
+            let right = b.right() - 31;
+            self.c.text(
+                r(right - 71, y, 71, 28),
+                "Audio level",
+                13,
+                true,
+                p.sub,
+                RIGHT,
+            );
+            for (i, h) in [4, 9, 15, 7, 11, 5].into_iter().enumerate() {
+                self.c
+                    .fill(r(right - 91 + i as i32 * 3, y + 14 - h / 2, 2, h), 1, p.sub);
+            }
+        }
         let top = header + graph + if d > 0. { 29 } else { 5 };
         let track = r(b.x + 31, b.y + top, b.w - 62, (b.h - top - bottom).max(20));
         self.u.track = track;
@@ -496,5 +544,79 @@ impl Scene<'_> {
             16,
             p.fg,
         );
+    }
+}
+
+// Run with an explicitly selected local video. No paths, footage, or
+// measurements from a developer's recordings are embedded in the build.
+#[test]
+#[ignore = "set KITCLIP_UI_VIDEO to a local video with audio"]
+fn inspect_audio_timeline() {
+    use std::time::{Duration, Instant};
+    let _engine = crate::paint::Engine::start().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("test.json");
+    let mut a = App::new(crate::Settings::read(&config), config);
+    let file = std::path::PathBuf::from(std::env::var_os("KITCLIP_UI_VIDEO").unwrap());
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let m = crate::media::local::inspect(&file, &stop).unwrap();
+    let d = m.duration.unwrap();
+    let started = Instant::now();
+    let values = m
+        .details
+        .plan
+        .levels(Some(&file), None, d, &stop)
+        .expect("audio measurements");
+    let bars = crate::waveform::bars(&values, 453);
+    let mut pixels: Vec<_> = bars
+        .iter()
+        .map(|a| 1 + 2 * (21. * a).round() as u32)
+        .collect();
+    pixels.sort_unstable();
+    eprintln!(
+        "Audio scan {:.2?}, {} samples, displayed bar heights p10/25/50/75/90 {:?}",
+        started.elapsed(),
+        values.len(),
+        [10, 25, 50, 75, 90].map(|p| pixels[p * pixels.len() / 100])
+    );
+    a.local = Some(file);
+    a.media = Some(m);
+    a.to = d;
+    a.from = std::env::var("KITCLIP_UI_FROM")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(d / 6.)
+        .clamp(0., d);
+    a.waveform = Some(values);
+    a.start_film();
+    let started = Instant::now();
+    while a.tiles.iter().any(Option::is_none) && started.elapsed() < Duration::from_secs(26) {
+        a.pump();
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    eprintln!(
+        "Decoded {} timeline pictures",
+        a.tiles.iter().flatten().count()
+    );
+    let mut ui = Ui::default();
+    for (width, height, dpi, theme, name) in [
+        (968, 259, 96, Color::Dark, "clip"),
+        (718, 170, 96, Color::Mocha, "compact"),
+        (968, 259, 120, Color::Light, "light"),
+        (2504, 308, 96, Color::Dark, "wide"),
+    ] {
+        let mut c = Canvas::new(width * dpi / 96, height * dpi / 96, dpi as u32);
+        a.settings.theme = theme;
+        let p = theme.colors();
+        c.clear(p.bg);
+        let mut scene = Scene {
+            c: &mut c,
+            u: &mut ui,
+            a: &a,
+            p,
+            limit: None,
+        };
+        scene.timeline(r(0, 0, width, height));
+        c.save(&format!("target/levels-{name}.png"));
     }
 }

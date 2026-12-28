@@ -34,6 +34,9 @@ public final class Main extends Activity {
     private int checkId;
     private JSONObject resume;
     Callable<String> releaseCheck=()->Updates.check(Updates.version(this));
+    private Button releaseButton;
+    private boolean dailyRunning;
+    private final Runnable dailyCheck=this::checkDaily;
     private int qualityIndex;
     Uri saved;
     private EditText link, from, to;
@@ -45,7 +48,9 @@ public final class Main extends Activity {
     private Controls.Format video,sound,transcript;
     private Controls.Action openFile;
     private Button vocals,replay;
-    private TextView estimate,qualityLabel,hint,queueText;
+    private TextView estimate,qualityLabel,hint,queueText,durationLabel;
+    private LinearLayout sizeBlock;
+    private View sizeDivider;
     private ProgressBar progress;
     private Player player;
     private Preview preview;
@@ -202,6 +207,11 @@ public final class Main extends Activity {
         fox.setImageResource(theme==0?R.drawable.fox:theme==1?R.drawable.fox_light:R.drawable.fox_mocha);
         header.addView(fox,dp(30),dp(30));
         flex(header,text("Kitclip",21,ui.fg,true),48,9);
+        releaseButton=ui.new Action("Update",Mark.DOWNLOAD,false,
+                ()->openRelease(availableUpdate(),false));
+        releaseButton.setContentDescription("View Kitclip update");
+        header.addView(releaseButton,-2,dp(48));
+        displayUpdate();
         switcher=new ThemeSwitch(this,theme==1,ui);
         switcher.setTag("themeSwitch");
         switcher.setOnCheckedChangeListener((v,light)->changeTheme(light?1:night));
@@ -254,6 +264,7 @@ public final class Main extends Activity {
         openFile.setContentDescription("Open local video or audio");openFile.setTooltipText("Open file");
         row.addView(openFile,dp(48),dp(48));
         player=add(source,new Player(this,ui),144,5);
+        player.setTag("player");
         LinearLayout metadata=add(source,stack(false),-1,3);
         metadata.setPadding(dp(1),0,dp(1),dp(4));
         headline=text("",15,ui.fg,true);
@@ -270,12 +281,11 @@ public final class Main extends Activity {
         TextView clipTitle=text("Clip range",16,ui.fg,true);
         ui.decorate(clipTitle,Mark.CUT,null,ui.fg);
         cap.addView(clipTitle,-2,-2);
-        selected=text("",12,ui.sub,false);
-        selected.setGravity(Gravity.CENTER);
+
         boolean narrow=getResources().getConfiguration().screenWidthDp<354 ||
                 getResources().getConfiguration().fontScale>1.1f;
-        if(narrow)flex(cap,new View(this),1,0);else flex(cap,selected,-1,0);
-        reset=ui.new Action("Reset",Mark.RESET,false,()->{unfocus();trim.reset(info.duration);refresh();});
+        flex(cap,new View(this),1,0);
+        reset=ui.new Action("Reset",Mark.RESET,false,()->{unfocus();player.stop();trim.reset(info.duration);refresh();});
         cap.addView(reset,-2,dp(48));
         trim=add(editor,new Timeline(this,ui.accent,ui.card,ui.line,this::rangeChanged),96,0);
         trim.seek=()->{
@@ -287,16 +297,28 @@ public final class Main extends Activity {
         from=stamp(true);to=stamp(false);
         timeField(times,"Start",from,0,narrow);
         timeField(times,"End",to,14,narrow);
-        if(narrow)add(editor,selected,-1,2);
+        LinearLayout summary=add(editor,stack(false),-1,4);
+        LinearLayout timeBlock=stack(true);
+        flex(summary,timeBlock,-1,0);
+        durationLabel=add(timeBlock,text("Clip duration",12,ui.sub,false),-1,0);
+        selected=add(timeBlock,text("",16,ui.fg,true),-1,2);
+        sizeDivider=new View(this);sizeDivider.setBackgroundColor(ui.rim);
+        summary.addView(sizeDivider,dp(1),dp(32));
+        sizeBlock=stack(true);
+        flex(summary,sizeBlock,-1,0);
+        TextView sizeLabel=add(sizeBlock,text("Estimated file size",12,ui.sub,false),-1,0);
+        estimate=add(sizeBlock,text("",16,ui.fg,true),-1,2);
+        for(TextView t:new TextView[]{durationLabel,selected,sizeLabel,estimate})t.setGravity(Gravity.CENTER);
+        summary.setPadding(0,0,0,dp(4));
         replay=add(editor,ui.row("Most replayed",Mark.CUT,Mark.NEXT,()->trim.jump(info.peak)),48,2);
 
         LinearLayout options=panel(body);
         add(options,text("Download options",16,ui.fg,true),28,0);
         normal=add(options,stack(true),-1,0);
-        LinearLayout formats=add(normal,stack(false),-1,3);
-        video=ui.new Format("Video","MP4",()->mode(false));
-        sound=ui.new Format("Audio","MP3",()->mode(true));
-        transcript=ui.new Format("Transcript","TXT",this::textMode);
+        LinearLayout formats=add(normal,ui.new FormatRow(),-1,3);
+        video=ui.new Format("Video","MP4",Mark.FILM,()->mode(false));
+        sound=ui.new Format("Audio","MP3",Mark.HEADPHONES,()->mode(true));
+        transcript=ui.new Format("Transcript","TXT",Mark.DOCUMENT,this::textMode);
         flex(formats,video,-1,0);flex(formats,sound,-1,6);flex(formats,transcript,-1,6);
         qualityLabel=add(normal,text("Quality",14,ui.fg,true),-1,9);
         quality=add(normal,ui.row("",null,Mark.DOWN,this::chooseQuality),48,0);
@@ -305,7 +327,7 @@ public final class Main extends Activity {
         }),48,0);
         hint=add(normal,text("",13,ui.sub,false),-1,5);
         advanced=add(normal,ui.row("Advanced options",Mark.SLIDERS,Mark.NEXT,this::advancedOptions),48,0);
-        estimate=add(options,text("",13,ui.sub,false),-1,4);
+
         LinearLayout footer=add(options,stack(false),-1,6);
         options.setPadding(0,dp(7),0,0);
         for(int i=0;i<options.getChildCount()-1;i++){
@@ -349,7 +371,8 @@ public final class Main extends Activity {
         updating=true;
         from.setText(stampValue(trim.start));to.setText(stampValue(trim.end));
         updating=false;
-        selected.setText(trim.clipped()?Core.time(trim.end-trim.start)+" selected":"Full length");
+        durationLabel.setText(trim.clipped()?"Clip duration":"Duration");
+        selected.setText(Core.time(trim.end-trim.start));
         showEstimate();
         boolean canReset=!saving && trim.clipped();
         if(reset.isEnabled()!=canReset){reset.setEnabled(canReset);ui.style(reset,false);}
@@ -371,10 +394,10 @@ public final class Main extends Activity {
     }
     private void showEstimate(){
         if(estimate==null)return;
-        estimate.setVisibility(View.GONE);
-        if(info==null||asText||!batch.isEmpty())return;
-        long n=info.estimate(job(info));
-        if(n>0){estimate.setText("≈ "+Engine.size(n));estimate.setVisibility(View.VISIBLE);}
+        long n=info==null||asText||!batch.isEmpty()?0:info.estimate(job(info));
+        sizeBlock.setVisibility(n>0?View.VISIBLE:View.GONE);
+        sizeDivider.setVisibility(sizeBlock.getVisibility());
+        if(n>0)estimate.setText(Engine.size(n));
     }
     private void refresh(){
         boolean ready=info!=null,group=!batch.isEmpty(),local=ready&&info.local!=null;
@@ -395,7 +418,7 @@ public final class Main extends Activity {
         video.update(!audio&&!asText,ready&&(group||info.video)&&!saving);
         sound.update(audio&&!asText,ready&&(group||info.audio)&&!saving);
         transcript.update(asText,ready&&(group||info.audio)&&!saving);
-        video.setText("Video\n"+videoExt.toUpperCase(java.util.Locale.ROOT));sound.setText("Audio\n"+audioExt.toUpperCase(java.util.Locale.ROOT));
+        video.detail(videoExt.toUpperCase(java.util.Locale.ROOT));sound.detail(audioExt.toUpperCase(java.util.Locale.ROOT));
         trim.setEnabled(!saving);from.setEnabled(!saving);to.setEnabled(!saving);
         if(qualityIndex>=choices().length)qualityIndex=0;
         boolean showQuality=!asText&&!instrumental&&(!audio||audioExt.equals("mp3"))&&(!local||audio);
@@ -540,6 +563,15 @@ public final class Main extends Activity {
             });
             add(pane,b,48,6);
         }
+        Switch daily=add(pane,new Switch(this),48,8);
+        daily.setText("Daily Kitclip update checks");daily.setTextSize(14);daily.setTextColor(ui.fg);
+        daily.setChecked(Updates.enabled(getPreferences(0)));
+        daily.setOnCheckedChangeListener((button,on)->{
+            getPreferences(0).edit().putBoolean(Updates.DAILY,on).remove(Updates.LAST).remove("releaseTag").apply();
+            displayUpdate();
+            handler.removeCallbacks(dailyCheck);
+            if(on)handler.post(dailyCheck);
+        });
         TextView note=add(pane,text(Updates.engine(this)+"  ·  Updated with Kitclip",14,ui.sub,false),-1,14);
         Button check=add(pane,ui.row("Check for updates",Mark.RESET,null,()->{}),48,4);
         check.setEnabled(engine==null && !checking);
@@ -788,6 +820,40 @@ public final class Main extends Activity {
         status.setText(e instanceof Engine.Failure?e.getMessage():"Could not complete this request.");
         refresh();
     }
+    private String availableUpdate(){
+        SharedPreferences p=getPreferences(0);
+        String tag=p.getString("releaseTag","");
+        if(!Updates.enabled(p)||p.getLong("checkedVersion",0)!=Updates.version(this)
+                ||!tag.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}"))return "";
+        return tag;
+    }
+    private void displayUpdate(){
+        releaseButton.setVisibility(availableUpdate().isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void checkDaily(){
+        SharedPreferences prefs=getPreferences(0);
+        if(!Updates.enabled(prefs)||isFinishing()||isDestroyed())return;
+        handler.removeCallbacks(dailyCheck);
+        handler.postDelayed(dailyCheck,60000);
+        long now=System.currentTimeMillis();
+        if(dailyRunning||checking||saving||engine!=null||player.media!=null||!Updates.due(prefs,now))return;
+        dailyRunning=true;
+        long installed=Updates.version(this);
+        // Use a separate worker so a GitHub timeout can never hold up a paste.
+        new Thread(()->{
+            String release;
+            try{release=releaseCheck.call();}catch(Exception ignored){release=null;}
+            String tag=release;
+            handler.post(()->{
+                dailyRunning=false;
+                if(isFinishing()||isDestroyed()||!Updates.enabled(prefs))return;
+                SharedPreferences.Editor result=prefs.edit().putLong(Updates.LAST,System.currentTimeMillis());
+                if(tag!=null)result.putString("releaseTag",tag).putLong("checkedVersion",installed);
+                result.apply();
+                displayUpdate();
+            });
+        },"kitclip-release").start();
+    }
     private void checkRelease(java.util.function.Consumer<String> done){
         worker.execute(()->{
             String result;
@@ -814,6 +880,7 @@ public final class Main extends Activity {
         });
     }
     private void openRelease(String tag,boolean retry){
+        if(tag.isEmpty())return;
         try{
             if(retry){
                 JSONObject job=new JSONObject().put("url",url).put("download",info!=null)
@@ -835,6 +902,7 @@ public final class Main extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        handler.removeCallbacks(dailyCheck);handler.postDelayed(dailyCheck,2500);
         // Returning without installing cancels the handoff.
         if(Updates.pending(this).contains("job")){
             Updates.pending(this).edit().clear().apply();
@@ -908,7 +976,7 @@ public final class Main extends Activity {
         try{ startActivity(share?Intent.createChooser(i,"Share"):i); }
         catch(ActivityNotFoundException e){status.setText("No compatible app found.");refresh();}
     }
-    @Override protected void onPause(){player.stop();if(idle!=null){idle.cancel();idle=null;}super.onPause();}
+    @Override protected void onPause(){handler.removeCallbacks(dailyCheck);player.stop();if(idle!=null){idle.cancel();idle=null;}super.onPause();}
     @Override protected void onDestroy(){
         if(dialog!=null)dialog.dismiss();if(idle!=null)idle.cancel();stop();clearSource();previews.shutdown();worker.shutdownNow();super.onDestroy();
     }

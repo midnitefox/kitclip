@@ -36,6 +36,7 @@ pub enum Field {
 
 pub enum Event {
     Loaded(Result<Media, String>),
+    AppChecked(Option<String>),
     Update(Request, Result<Report, String>),
     Progress(media::Status),
     List(Vec<String>),
@@ -80,6 +81,8 @@ impl Notify {
 }
 pub struct App {
     pub settings: Settings,
+    pub app_check: Option<Arc<AtomicBool>>,
+    pub app_note: &'static str,
     pub updating: Option<Request>,
     pub update_note: String,
     pub available: Option<String>,
@@ -133,6 +136,8 @@ impl App {
         Self {
             settings,
             config,
+            app_check: None,
+            app_note: "",
             updating: None,
             update_note: String::new(),
             available: None,
@@ -190,8 +195,24 @@ impl App {
         self.error = error;
         self.offer = error && !self.url.is_empty() && crate::process::retryable(&self.status);
     }
+    pub fn app_available(&self) -> bool {
+        updater::app::newer(&self.settings.updates.app_tag)
+    }
+    pub fn check_app(&mut self) {
+        if self.app_check.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.app_check = Some(stop.clone());
+        self.app_note = "Checking…";
+        let sink = self.sink.clone();
+        thread::spawn(move || sink.send(Event::AppChecked(updater::app::check(&stop))));
+    }
     pub fn schedule_update(&mut self) {
         let now = updater::now();
+        if !self.busy && !self.loading && !self.playing && self.settings.updates.app_due(now) {
+            self.check_app();
+        }
         if !self.busy
             && !self.loading
             && !self.playing
@@ -807,6 +828,7 @@ impl App {
             preview::Request {
                 input,
                 play,
+                fps: m.frame_interval.map_or(30., |step| step.recip()),
                 audio: play && !m.silent && !m.preview_muted,
                 audio_only: m.audio_only && play,
                 start: if play { self.position } else { still },
@@ -818,12 +840,36 @@ impl App {
         );
         self.watch_preview(worker);
     }
-    pub fn pump(&mut self) {
+    pub fn pump(&mut self) -> bool {
+        let mut only_frames = self.playing;
         while let Ok((id, e)) = self.rx.try_recv() {
-            if id != self.sink.id && !matches!(e, Event::FrameReady | Event::Update(..)) {
+            if id != self.sink.id
+                && !matches!(
+                    e,
+                    Event::FrameReady | Event::Update(..) | Event::AppChecked(..)
+                )
+            {
                 continue;
             }
+            only_frames &= matches!(e, Event::FrameReady);
             match e {
+                Event::AppChecked(result) => {
+                    if let Some(stop) = self.app_check.take() {
+                        self.app_note = "";
+                        if !stop.load(Ordering::Relaxed) {
+                            self.settings.updates.app_last = updater::now();
+                            if let Some(tag) = result {
+                                self.settings.updates.app_tag = tag;
+                                if !self.app_available() {
+                                    self.app_note = "Up to date";
+                                }
+                            } else {
+                                self.app_note = "Check failed";
+                            }
+                            self.persist();
+                        }
+                    }
+                }
                 Event::Update(req, result) => self.finish_update(req, result),
                 Event::Loaded(result) => {
                     self.loading = false;
@@ -1011,10 +1057,14 @@ impl App {
                 _ => {}
             }
         }
+        only_frames && self.playing
     }
 }
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(stop) = &self.app_check {
+            stop.store(true, Ordering::Relaxed);
+        }
         self.stop_update();
         self.cancel();
         self.stop_preview();

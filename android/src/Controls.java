@@ -4,9 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
-import android.text.SpannableString;
 import android.text.TextUtils;
-import android.text.style.*;
 import android.view.Gravity;
 import android.widget.*;
 
@@ -136,20 +134,68 @@ final class Controls {
         }
     }
 
-    final class Format extends RadioButton {
+    // Width follows the visible icon and label. All children share the remaining
+    // space, so Transcript gets the same side padding as Video and Audio.
+    final class FormatRow extends LinearLayout {
+        FormatRow(){super(context);setBaselineAligned(false);}
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            int width=MeasureSpec.getSize(widthSpec);
+            int n=getChildCount();
+            if(n==0){super.onMeasure(widthSpec,heightSpec);return;}
+            int gap=dp(6),free=width-gap*(n-1);
+            for(int i=0;i<n;i++)free-=((Format)getChildAt(i)).titleWidth();
+            boolean stacked=free<dp(12)*n;
+            int orientation=stacked?VERTICAL:HORIZONTAL;
+            if(getOrientation()!=orientation)setOrientation(orientation);
+            for(int i=0;i<n;i++){
+                Format f=(Format)getChildAt(i);
+                LayoutParams lp=(LayoutParams)f.getLayoutParams();
+                lp.weight=0;
+                lp.leftMargin=stacked||i==0?0:gap;
+                lp.topMargin=stacked&&i>0?gap:0;
+                lp.width=stacked?width:f.titleWidth()+(i+1)*free/n-i*free/n;
+                lp.height=f.buttonHeight();
+            }
+            super.onMeasure(widthSpec,heightSpec);
+        }
+    }
 
-        Format(String label,String detail,Runnable click){
+    final class Format extends RadioButton {
+        private final Paint title=new Paint(Paint.ANTI_ALIAS_FLAG),caption=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Rect first=new Rect(),second=new Rect();
+        private final String label;
+        private String detail;
+        private final Glyph icon;
+        private final int side=dp(16),gap=dp(5);
+        Format(String label,String detail,Mark mark,Runnable click){
             super(context);
-            setButtonDrawable(null);setAllCaps(false);setSingleLine(false);
-            setTextSize(14);setIncludeFontPadding(false);
-            setGravity(Gravity.CENTER);setTextSize(13);
-            setPadding(dp(2),dp(7),dp(2),dp(7));setMinHeight(dp(55));
-            SpannableString text=new SpannableString(label+"\n"+detail);
-            text.setSpan(new TypefaceSpan("sans-serif-medium"),0,label.length(),0);
-            text.setSpan(new ForegroundColorSpan(sub),label.length()+1,text.length(),0);
-            text.setSpan(new RelativeSizeSpan(.93f),label.length()+1,text.length(),0);
-            setText(text);
-            setOnClickListener(v->click.run());
+            this.label=label;
+            setButtonDrawable(null);setAllCaps(false);setIncludeFontPadding(false);
+            setMinWidth(dp(48));setMinHeight(dp(54));setPadding(0,0,0,0);
+            title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            title.setColor(fg);caption.setColor(sub);
+            setTextSize(14);title.setTextSize(getTextSize());
+            setTextSize(12);caption.setTextSize(getTextSize());
+            title.getTextBounds(label,0,label.length(),first);
+            icon=new Glyph(mark,fg,side);
+            detail(detail);setOnClickListener(v->click.run());
+        }
+        void detail(String value){
+            if(value.equals(detail))return;
+            detail=value;
+            caption.getTextBounds(value,0,value.length(),second);
+            setText(label+"\n"+detail);
+        }
+        int titleWidth(){return side+gap+first.width();}
+        int buttonHeight(){return Math.max(dp(56),Math.max(side,first.height())+second.height()+dp(24));}
+        @Override protected void onDraw(Canvas c){
+            int h=Math.max(first.height(),side),pad=Math.round((getHeight()-h-second.height())/3f);
+            int x=Math.round((getWidth()-titleWidth())*.5f);
+            int y=pad+(h-side)/2;
+            icon.setBounds(x,y,x+side,y+side);
+            icon.draw(c);
+            c.drawText(label,x+side+gap-first.left,pad+(h-first.height())/2-first.top,title);
+            c.drawText(detail,(getWidth()-second.width())*.5f-second.left,getHeight()-pad-second.bottom,caption);
         }
         void update(boolean checked,boolean available){
             setChecked(checked);

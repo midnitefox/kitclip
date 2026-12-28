@@ -1,8 +1,8 @@
 # Kitclip for Android
 
-[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.1/Kitclip-Android-arm64-v8a-5.apk) · [Third-party notices and sources](NOTICES.md)
+[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.2/Kitclip-Android-arm64-v8a-6.apk) · [Third-party notices and sources](NOTICES.md)
 
-Use the folder button to open a recording, share a video from another app, or paste one or more web links. Tap the preview to play the selection. Drag the handles to see the marked frame or tap a time to enter it. **Most replayed** appears when the source supplies a replay graph. For a playlist, review estimated sizes and choose **Download all**. Finished files remain if the queue is canceled.
+Use the folder button to open a recording, share a video from another app, or paste one or more web links. Tap the preview to play, pause or resume the selection. Follow the playhead across the thumbnails and check the duration and estimated file size below. Drag the handles to see the marked frame or tap a time to enter it. **Most replayed** appears when the source supplies a replay graph. For a playlist, review estimated sizes and choose **Download all**. Finished files remain if the queue is canceled.
 
 - **Video** exports MP4 or MKV. The waveform shows where the audio gets louder or quieter. Kitclip can download a separate audio track of up to 40 MiB while you edit and deletes it after measuring the levels.
 - **Audio** supports MP3, WAV and FLAC. **Remove vocals** creates an instrumental MP3. **Transcript** saves a text file. The first use downloads a verified Spleeter (36 MB) or Whisper Tiny (117 MB) model. Processing stays on the phone.
@@ -22,7 +22,9 @@ The build verifies pinned [sherpa-onnx Android tools](https://github.com/k2-fsa/
 
 For a public build, pass `--release-alias` followed by the existing signing certificate alias in the Windows personal certificate store. This mode signs via Windows-MY and cannot be combined with `--test`. Future upgrades must use the same signing identity. The development build has a different signature and cannot be upgraded in place to the public preview.
 
-## Downloader updates
+## App and downloader updates
+
+**Daily Kitclip update checks** is on by default. Turn it off in Settings to check manually. When a compatible release is available, tap **Update** to open the release page. Android asks before installing an APK.
 
 Settings shows the packaged yt-dlp version. **Check for updates** checks the public Kitclip releases on GitHub. **Update and Retry** appears when the downloader fails to read a source. It repeats the failed operation once if no newer app is available. If there is a release, Kitclip opens the official release page. Install the signed APK and reopen the app within 30 minutes. Android handles installation and checks the signing identity.
 

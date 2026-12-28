@@ -2,12 +2,12 @@
 
 Trim a recording, save a playlist, export audio or make a transcript from a link or local video. Both apps include yt-dlp and FFmpeg.
 
-**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.1/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.1/Kitclip-Android-arm64-v8a-5.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.1)
+**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.2/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.2/Kitclip-Android-arm64-v8a-6.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.2)
 
 | Light | Dark |
 |:---:|:---:|
-| [![Kitclip on Windows in Light with a 90-second clip selected](docs/screenshots/light.png)](docs/screenshots/light.png) | [![Kitclip on Windows in Dark with the same clip selected](docs/screenshots/dark.png)](docs/screenshots/dark.png) |
-| [<img src="docs/screenshots/android-light.png" width="226" alt="Android in Light with the clip selected from 00:35 to 02:05">](docs/screenshots/android-light.png) | [<img src="docs/screenshots/android-dark.png" width="226" alt="Android in Dark with the same timeline selection">](docs/screenshots/android-dark.png) |
+| [![Kitclip on Windows in Light with a 90-second clip and 17.1 MB estimate](docs/screenshots/light.png)](docs/screenshots/light.png) | [![Kitclip on Windows in Dark with the same clip selected](docs/screenshots/dark.png)](docs/screenshots/dark.png) |
+| [<img src="docs/screenshots/android-light.png" width="226" alt="Android in Light with the clip selected from 00:35 to 02:05">](docs/screenshots/android-light.png) | [<img src="docs/screenshots/android-dark.png" width="226" alt="Android in Dark with audio levels and clip duration">](docs/screenshots/android-dark.png) |
 
 <details>
 <summary>See Catppuccin Mocha on Windows and Android</summary>
@@ -35,7 +35,11 @@ For a fixed installation, `scripts/Register-OpenWith.ps1 -Executable <path-to-Ki
 
 ### Finding the right moment
 
-Use the scene thumbnails to find the shot you want. The bars above the timeline show loudness. Taller bars mean louder audio. On Windows, hover over the filmstrip or drag a handle for a frame preview. On Android, drag a handle to inspect the cut. **Most replayed** jumps to a popular section if the site supplies that information.
+Use the scene thumbnails to find the shot you want. The **Audio level** bars show where the sound gets louder or quieter. They reflect the average level over each interval, so a brief spike won't hide a quiet passage. The scale stays steady as you drag the handles.
+
+On both platforms, **Clip duration** shows the length of your selection. When available, **Estimated file size** shows how much space the export may take at the chosen quality. Click or tap the preview to play, pause or resume. The playhead follows the current frame.
+
+On Windows, hover over the filmstrip or drag a handle for a frame preview. On Android, drag a handle to inspect the cut. **Most replayed** jumps to a popular section if the site supplies that information.
 
 Kitclip reads audio in the background. It uses your local recording, a cached preview or a temporary low-bitrate audio track of up to 40 MiB. It removes that temporary track after analysis. A source without accessible audio can still be clipped.
 
@@ -50,11 +54,17 @@ Use **Tab** to move between controls. With a marker focused, arrow keys adjust i
 
 The gear or **F1** opens Settings. **Dark** is the default. Light, Dark and Catppuccin Mocha each have their own fox colors. The portable app saves your theme and destination in `data/settings.json` beside the executable.
 
-## Theme switch and downloader updates
+## Appearance and updates
 
 Click or drag the switch beside the gear to move between Light and your chosen dark theme. Choose Dark or Mocha in Settings. The button carries the active icon.
 
-On Windows, Kitclip checks GitHub by default for stable yt-dlp releases once a day while the app is open. Update requests contain no media links. Kitclip verifies the publisher's signed checksums, checks the downloaded file and installs it when the downloader is idle. Only the copy in Kitclip's `bin` folder changes. In Settings you can turn off automatic checks or installation, opt into Nightly, check manually or roll back to the previous version. Rolling back pauses automatic installation.
+### Kitclip updates
+
+Windows and Android check GitHub for a compatible Kitclip release once a day while the app is open. **Daily Kitclip update checks** is on by default in Settings. If a new version is available, use the update button at the top of the window to view the release and choose when to install it. The check sends no media links.
+
+### Downloader updates
+
+On Windows, Kitclip also checks GitHub for stable yt-dlp releases once a day by default. Update requests contain no media links. Kitclip verifies the publisher's signed checksums, checks the downloaded file and installs it when the downloader is idle. Only the copy in Kitclip's `bin` folder changes. In Settings you can turn off automatic checks or installation, opt into Nightly, check manually or roll back to the previous version. Rolling back pauses automatic installation.
 
 If the site stops returning usable media information, **Update and Retry** checks for a verified update and repeats the failed operation once, including when the downloader is already current. A failed update leaves your selection available. For a download failure, **Retry download** skips the update check.
 

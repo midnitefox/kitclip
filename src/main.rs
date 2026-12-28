@@ -12,6 +12,7 @@ mod process;
 mod tests;
 mod updater;
 mod view;
+mod waveform;
 
 #[cfg(test)]
 use media::Options;

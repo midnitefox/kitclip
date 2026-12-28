@@ -64,6 +64,8 @@ fn readme_screenshots() {
     let _engine = Engine::start().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = example_video(dir.path(), fs::read("target/sample.bgra").unwrap());
+    // Show the size estimate alongside the selected 90-second duration.
+    app.media.as_mut().unwrap().details.size = Some(40_100_000);
     render_examples(&mut app);
     render_timeline_cases(&mut app, true);
 }
@@ -226,7 +228,7 @@ fn play_button_is_filled_and_visually_centered() {
         let c = Canvas::new(px(64, dpi), px(64, dpi), dpi);
         for playing in [false, true] {
             c.clear(0);
-            c.playback(crate::paint::r(11, 11, 42, 42), playing, 0xffffff, 0);
+            c.playback(crate::paint::r(11, 11, 42, 42), 21., playing, 0xffffff, 0);
             let center = px(32, dpi);
             let radius = px(12, dpi);
             let (mut weight, mut dx, mut dy) = (0., 0., 0.);
@@ -260,7 +262,7 @@ fn waveform_reveals_from_center_at_device_resolution() {
     ui.tick();
     assert!(ui.wave_motion.is_none());
     for dpi in [96, 120, 144, 192] {
-        let canvas = Canvas::new(px(240, dpi), px(80, dpi), dpi);
+        let mut canvas = Canvas::new(px(240, dpi), px(80, dpi), dpi);
         let band = crate::paint::r(8, 8, 220, 64);
         let center = px(40, dpi);
         let x = px(8, dpi) + 10;
@@ -463,10 +465,21 @@ fn native_themes_window_and_controls() {
     view::render(&mut c, &mut s.ui, &s.app);
     assert!(s.ui.bounds(Paste).is_none());
     c.save("target/native-settings.png");
-    for id in [Daily, AutoInstall, KeepPrevious, Channel(true), CheckUpdate] {
+    for id in [
+        AppDaily,
+        AppRelease,
+        Daily,
+        AutoInstall,
+        KeepPrevious,
+        Channel(true),
+        CheckUpdate,
+    ] {
         let b = s.ui.bounds(id).expect("update controls");
         assert_eq!(s.ui.hit(b.cx(), b.cy()), id);
     }
+    assert!(s.app.settings.updates.app_daily);
+    s.activate(AppDaily);
+    assert!(!Preferences::read(&s.app.config).updates.app_daily);
     s.activate(Channel(true));
     s.activate(AutoInstall);
     let saved = Preferences::read(&s.app.config);
@@ -700,7 +713,7 @@ fn fixture_waveform() {
         let at = |i: usize| levels[250 + 500 * i];
         assert_eq!(at(0), 0.);
         assert!(at(1) > 0. && at(1) < at(2) && at(2) < at(3));
-        assert!(at(3) > 0.7);
+        assert!(at(3) > 0.45); // RMS of the loudest sine is about 0.52.
     }
     source("invalid.wav");
     wait_until(&win, |a| a.waveform.is_some());
@@ -741,7 +754,7 @@ fn fixture_filmstrip_and_queue() {
             .as_ref()
             .unwrap()
             .iter()
-            .any(|v| *v > 0.2)
+            .any(|v| *v > 0.05)
     );
     eprintln!(
         "Synthetic MP4 from paste: info {read:.2?}, filmstrip {tiles:.2?}, all ready {wave:.2?}"
@@ -870,4 +883,335 @@ fn fixture_filmstrip_and_queue() {
             .all(|r| r.saved.as_ref().is_some_and(|p| p.is_file()))
     );
     assert_ne!(s.app.queue[0].saved, s.app.queue[1].saved);
+}
+
+// Optional timing probe. URLs and temporary media details stay out of logs.
+#[test]
+#[ignore = "requires KITCLIP_PREVIEW_PROBE"]
+fn preview_cadence() {
+    let _engine = Engine::start().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let input = std::env::var("KITCLIP_PREVIEW_PROBE").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut a = example_video(dir.path(), vec![0x7f; 640 * 360 * 4]);
+    let now = Instant::now();
+    let m = if input.starts_with("http") {
+        crate::media::inspect(&input, &stop).unwrap()
+    } else {
+        let file = PathBuf::from(&input);
+        a.local = Some(file.clone());
+        crate::media::local::inspect(&file, &stop).unwrap()
+    };
+    let fps = m.frame_interval.map(|step| 1. / step).unwrap_or_default();
+    eprintln!(
+        "Inspect {:.2?}, fps {fps:.2}, audio {}, preview {}",
+        now.elapsed(),
+        !m.silent && !m.preview_muted,
+        m.preview.is_some()
+    );
+    let start = std::env::var("KITCLIP_PROBE_START")
+        .unwrap_or_default()
+        .parse::<f64>()
+        .unwrap_or(0.);
+    let length = std::env::var("KITCLIP_PROBE_LENGTH")
+        .unwrap_or_default()
+        .parse::<f64>()
+        .unwrap_or(6.);
+    a.to = (start + length).min(m.duration.unwrap_or(start + length));
+    a.from = start;
+    a.position = start;
+    a.media = Some(m);
+    let mut ui = Ui::default();
+    let mut c = Canvas::screen(1024, 740, 96);
+    let mut timings = vec![];
+    for (w, h) in [(1024, 740), (2560, 1408)] {
+        c.resize(w, h, 96);
+        a.playing = true;
+        view::render(&mut c, &mut ui, &a);
+        let t = Instant::now();
+        for _ in 0..8 {
+            view::render(&mut c, &mut ui, &a);
+        }
+        eprintln!("Layout {w}: {:.2?} per frame", t.elapsed() / 8);
+    }
+    if std::env::var_os("KITCLIP_PROBE_HOVER").is_some() {
+        ui.hover = Play;
+    }
+    a.playing = false;
+    let began = Instant::now();
+    a.preview(true);
+    let mut prev = None;
+    let mut changes = 0;
+    let mut last = 0;
+    while a.playing && began.elapsed().as_secs_f64() < length + 14. {
+        a.pump();
+        if let Some(f) = &a.frame
+            && f.at.is_some()
+            && f.at != prev
+        {
+            prev = f.at;
+            let hash = f
+                .pixels
+                .iter()
+                .step_by(997)
+                .fold(0u32, |s, &v| s.wrapping_mul(31).wrapping_add(v as u32));
+            if hash != last {
+                changes += 1;
+                last = hash;
+            }
+            timings.push(began.elapsed().as_secs_f64());
+            if std::env::var_os("KITCLIP_PROBE_DRAW").is_some() {
+                if !view::playback_frame(&mut c, &mut ui, &a) {
+                    view::render(&mut c, &mut ui, &a);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    eprintln!(
+        "Frames {}, changes {changes}, elapsed {:.2?}, completed {}",
+        timings.len(),
+        began.elapsed(),
+        !a.playing
+    );
+    let mut gaps: Vec<_> = timings.windows(2).map(|t| (t[1] - t[0]) * 1000.).collect();
+    assert!(!gaps.is_empty());
+    gaps.sort_by(f64::total_cmp);
+    eprintln!(
+        "First {:.3}s, shown {:.1} fps, gaps in ms p50 {:.1} p95 {:.1} max {:.1}, bursts {}",
+        timings[0],
+        gaps.len() as f64 / (timings.last().unwrap() - timings[0]),
+        gaps[gaps.len() / 2],
+        gaps[gaps.len() * 95 / 100],
+        gaps.last().unwrap(),
+        gaps.iter().filter(|&&t| t < 10.).count()
+    );
+}
+
+// Exercise the real back buffer without showing a window or playing audio.
+#[test]
+fn playback_repaints_only_video_and_playhead() {
+    let _engine = Engine::start().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    for dpi in [96, 120, 144] {
+        let mut app = example_video(temp.path(), [0x33, 0x55, 0x44, 0xff].repeat(640 * 360));
+        app.playing = true;
+        app.position = 60.;
+        let mut ui = Ui::default();
+        let mut c = Canvas::screen(px(1024, dpi), px(740, dpi), dpi);
+        view::render(&mut c, &mut ui, &app);
+        let rect = ui.bounds(Play).unwrap();
+        let x = px(rect.cx(), dpi);
+        let y = px(rect.cy(), dpi);
+        let old_x = px(
+            ui.track.x + (ui.track.w as f64 * app.position / app.duration()).round() as i32,
+            dpi,
+        );
+        let old_y = px(ui.track.cy(), dpi);
+        let head = c.pixel(old_x, old_y);
+        let controls = ui.controls.len();
+        for (i, color) in [0xff118855u32, 0xff6633ee].into_iter().enumerate() {
+            app.position += 10.;
+            let f = app.frame.as_mut().unwrap();
+            f.at = Some(app.position);
+            for pixel in f.pixels.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color.to_le_bytes());
+            }
+            assert!(view::playback_frame(&mut c, &mut ui, &app));
+            assert_eq!(c.pixel(x, y) & 0xffffff, color & 0xffffff);
+            assert_eq!(ui.controls.len(), controls);
+            let h = c.pixel(old_x, old_y);
+            if i == 0 {
+                assert_ne!(head, h);
+            }
+            assert_eq!(h & 0xffffff, 0x445533);
+        }
+        ui.modal = true;
+        assert!(!view::playback_frame(&mut c, &mut ui, &app));
+    }
+}
+
+#[test]
+#[ignore = "loopback MP4 via tests/media.cjs"]
+fn fixture_preview_pause_and_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = isolated(dir.path());
+    let url = std::env::var("KITCLIP_FIXTURE").unwrap();
+    let mut m = crate::media::inspect(&url, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    m.preview_muted = true;
+    a.media = Some(m);
+    a.to = 10.;
+    for start in [0., 4.2] {
+        a.position = start;
+        a.preview(true);
+        let begin = Instant::now();
+        let mut seen = vec![];
+        while a.playing && begin.elapsed() < Duration::from_secs(8) {
+            a.pump();
+            if let Some(at) = a.frame.as_ref().and_then(|f| f.at) {
+                if at >= start && seen.last() != Some(&at) {
+                    seen.push(at);
+                }
+                if at >= start + 1. {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        a.stop_preview();
+        let paused = a.position;
+        std::thread::sleep(Duration::from_millis(155));
+        a.pump();
+        assert_eq!(paused, a.position);
+        assert!(!a.playing);
+        assert!(seen.len() >= 15 && seen[0] - start < 0.15 && seen.windows(2).all(|v| v[1] > v[0]));
+        eprintln!(
+            "{start:.1}s: {} frames through one second before pause",
+            seen.len()
+        );
+    }
+}
+
+#[test]
+fn playback_blends_edges_into_scaled_video() {
+    let _engine = Engine::start().unwrap();
+    let frame = crate::preview::Frame {
+        pixels: [0x28, 0x12, 0x10, 0xff].repeat(640 * 360),
+        w: 640,
+        h: 360,
+        at: Some(0.),
+    };
+    for dpi in [96, 120, 144, 168, 192] {
+        let c = Canvas::screen(px(128, dpi), px(72, dpi), dpi);
+        c.clear(0x101228);
+        assert!(c.movie(crate::paint::r(0, 0, 128, 72), &frame));
+        let base = c.pixel(px(60, dpi), px(32, dpi));
+        c.playback(crate::paint::r(41, 13, 46, 46), 23., true, 0xffffff, 0);
+        let mut blended = 0;
+        let mut shades = std::collections::BTreeSet::new();
+        for y in px(10, dpi)..px(62, dpi) {
+            for x in px(38, dpi)..px(90, dpi) {
+                let r = ((x - px(64, dpi)) as f32).hypot((y - px(36, dpi)) as f32);
+                if (r - 23. * dpi as f32 / 96.).abs() < 2. {
+                    let blue = c.pixel(x, y) & 255;
+                    if blue > 0x28 + 2 && blue < 253 {
+                        blended += 1;
+                        shades.insert(blue);
+                    }
+                }
+            }
+        }
+        // A transparent high byte turns the outside edge into a binary mask.
+        assert_eq!(base, 0xff101228);
+        assert!(
+            blended >= dpi && shades.len() >= 16,
+            "{dpi} dpi: {blended} blended, {} shades",
+            shades.len()
+        );
+        if std::env::var_os("KITCLIP_BUTTON_PROOF").is_some() {
+            c.save(&format!("target/button-check/proof-{dpi}.png"));
+        }
+    }
+}
+
+#[test]
+fn play_hover_uses_preview_only_and_leaves_no_halo() {
+    let _engine = Engine::start().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = example_video(dir.path(), [0x28, 0x12, 0x10, 0xff].repeat(640 * 360));
+    let mut c = Canvas::screen(2560, 1408, 96);
+    let mut ui = Ui::default();
+    view::render(&mut c, &mut ui, &app);
+    let play = ui.bounds(Play).unwrap();
+    let (x, y) = (play.cx() + 22, play.cy());
+    let outside = c.pixel(x, y);
+    ui.set_hover(Play, true);
+    assert!(ui.play_motion_only());
+    let now = Instant::now();
+    for _ in 0..8 {
+        assert!(view::playback_frame(&mut c, &mut ui, &app));
+    }
+    eprintln!("Paused hover, 2560x1408, repaint {:.3?}", now.elapsed() / 8);
+    ui.set_hover(Blank, false);
+    ui.set_hover(Play, false);
+    assert!(view::playback_frame(&mut c, &mut ui, &app));
+    assert_ne!(c.pixel(x, y), outside);
+    ui.set_hover(Blank, false);
+    assert!(view::playback_frame(&mut c, &mut ui, &app));
+    assert_eq!(c.pixel(x, y), outside);
+    app.frame.as_mut().unwrap().at = Some(app.position);
+    app.playing = true;
+    view::render(&mut c, &mut ui, &app);
+    ui.set_hover(Play, true);
+    assert!(ui.play_motion_only());
+    assert!(view::playback_frame(&mut c, &mut ui, &app));
+    ui.set_hover(Blank, true);
+    assert!(view::playback_frame(&mut c, &mut ui, &app));
+    ui.set_hover(Audio, true);
+    assert!(!view::playback_frame(&mut c, &mut ui, &app));
+}
+
+// Check the visible glyphs, not the font line boxes. Short all-caps labels
+// and mixed-case labels have different heights in Segoe UI.
+#[test]
+fn format_button_spacing() {
+    let _engine = Engine::start().unwrap();
+    for dpi in [96, 120, 144, 168, 192] {
+        let scale = |n| px(n, dpi);
+        let mut c = Canvas::new(scale(500), scale(64), dpi);
+        for w in [272, 320, 356, 478] {
+            let area = crate::paint::r(5, 5, w, 54);
+            for details in [
+                ["Auto", "MP3", "TXT"],
+                ["MKV", "Music", "TXT"],
+                ["MP4", "FLAC", "TXT"],
+            ] {
+                let buttons = c.format_row(area);
+                assert_eq!(buttons[0].0.x, area.x);
+                assert_eq!(buttons[2].0.right(), area.right());
+                let mut margins = Vec::new();
+                c.clear(0);
+                for pair in buttons.windows(2) {
+                    assert_eq!(pair[1].0.x - pair[0].0.right(), 6);
+                }
+                for ((b, heading), detail) in buttons.into_iter().zip(details) {
+                    c.format_content(b, heading, detail, 0xffffff, 0xffffff);
+                    let mut rows = [(c.width, c.height, -1, -1); 2];
+                    for y in scale(b.y)..scale(b.bottom()) {
+                        let row = &mut rows[usize::from(y >= scale(b.cy()))];
+                        for x in scale(b.x)..scale(b.right()) {
+                            if (c.pixel(x, y) >> 8) & 255 >= 80 {
+                                row.0 = row.0.min(x);
+                                row.1 = row.1.min(y);
+                                row.2 = row.2.max(x + 1);
+                                row.3 = row.3.max(y + 1);
+                            }
+                        }
+                    }
+                    margins.extend([rows[0].0 - scale(b.x), scale(b.right()) - rows[0].2]);
+                    for (l, _, r, _) in rows {
+                        assert!(l < r && l >= scale(b.x + 2) && r <= scale(b.right() - 2));
+                        assert!(
+                            (l + r - scale(b.x) - scale(b.right())).abs() <= 1,
+                            "{detail} at {dpi} dpi: {rows:?}"
+                        );
+                    }
+                    let gaps = [
+                        rows[0].1 - scale(b.y + 1),
+                        rows[1].1 - rows[0].3,
+                        scale(b.bottom() - 1) - rows[1].3,
+                    ];
+                    assert!(
+                        gaps.iter().max().unwrap() - gaps.iter().min().unwrap() <= 1,
+                        "{detail} at {dpi} dpi: {gaps:?}"
+                    );
+                }
+                let spread = margins.iter().max().unwrap() - margins.iter().min().unwrap();
+                assert!(spread <= scale(1), "{dpi} dpi, {w} wide: {margins:?}");
+                if dpi == 96 && details[0] == "Auto" {
+                    eprintln!("Row {w}: margins {margins:?}");
+                }
+            }
+        }
+    }
 }

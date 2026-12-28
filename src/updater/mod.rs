@@ -1,4 +1,5 @@
 //! Download only verified yt-dlp Windows builds. Never replace a PATH installation.
+pub mod app;
 mod verify;
 pub(crate) use verify::digest;
 
@@ -27,6 +28,9 @@ const PREVIOUS: &str = "yt-dlp.previous.exe";
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
+    pub app_daily: bool,
+    pub app_last: u64,
+    pub app_tag: String,
     pub daily: bool,
     pub install: bool,
     pub nightly: bool,
@@ -37,6 +41,9 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            app_daily: true,
+            app_last: 0,
+            app_tag: String::new(),
             daily: true,
             install: true,
             nightly: false,
@@ -47,6 +54,10 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn app_due(&self, now: u64) -> bool {
+        self.app_daily
+            && (self.app_last == 0 || self.app_last > now || now - self.app_last >= 86400)
+    }
     pub fn due(&self, now: u64) -> bool {
         self.daily && (self.last == 0 || self.last > now || now - self.last >= 86400)
     }
@@ -338,6 +349,14 @@ mod tests {
         };
         assert!(!p.due(86499));
         assert!(p.due(86500));
+        let mut legacy: Preferences = serde_json::from_str(r#"{"daily":false}"#).unwrap();
+        assert!(legacy.app_due(10) && !legacy.daily);
+        legacy.app_last = 10;
+        assert!(!legacy.app_due(86409) && legacy.app_due(86410));
+        legacy.app_daily = false;
+        let saved: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(!saved.app_due(100000));
         p.daily = false;
         assert!(!p.due(100000));
         assert!(version("2026.12.12") > version("2026.12.06"));

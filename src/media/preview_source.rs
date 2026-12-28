@@ -513,9 +513,9 @@ fn measure(path: &Path, d: f64, stop: &AtomicBool) -> Option<Vec<f32>> {
             && let Some(value) = line.strip_prefix("lavfi.astats.Overall.RMS_level=")
             && let Ok(db) = value.parse::<f32>()
         {
-            // Keep a fixed scale across clips. -60 dBFS and below is flat.
+            // Keep linear RMS until the display width and time span per bar are known.
             levels.push(if db.is_finite() {
-                ((db + 60.) / 60.).clamp(0., 1.).powi(2)
+                10_f32.powf(db.min(0.) / 20.)
             } else {
                 0.
             });

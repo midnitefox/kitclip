@@ -181,7 +181,26 @@ impl Drop for Shape {
     }
 }
 
+mod playback;
+
+// Ink measurements are in physical pixels. Both layout and painting use
+// this same measurement so the vector icon's blank edges don't count as ink.
+pub struct FormatTitle {
+    label: &'static str,
+    icon: i32,
+    glyph: Rect,
+    gap: i32,
+    size: i32,
+    text: Rect,
+}
+impl FormatTitle {
+    fn width(&self) -> i32 {
+        self.glyph.w + self.gap + self.text.w
+    }
+}
+
 pub struct Canvas {
+    surface: Option<playback::Surface>,
     bitmap: *mut GpBitmap,
     g: *mut GpGraphics,
     brush: *mut GpSolidFill,
@@ -190,17 +209,23 @@ pub struct Canvas {
     fonts: HashMap<(u8, i32), *mut GpFont>,
     ink: HashMap<(&'static str, u8, i32), Rect>,
     fox: Vec<Shape>,
+    audio_samples: Vec<f32>,
+    audio_bars: Vec<f32>,
     pub width: i32,
     pub height: i32,
     pub dpi: u32,
 }
 impl Canvas {
     pub fn new(width: i32, height: i32, dpi: u32) -> Self {
-        let (mut bitmap, mut g, mut brush, mut pen, mut fmt) =
-            (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
-        // All GDI+ handles below belong to the window thread until Drop.
+        let mut bitmap = null_mut();
         unsafe {
             GdipCreateBitmapFromScan0(width, height, 0, ARGB, null(), &mut bitmap);
+        }
+        Self::from_bitmap(width, height, dpi, bitmap)
+    }
+    fn from_bitmap(width: i32, height: i32, dpi: u32, bitmap: *mut GpBitmap) -> Self {
+        let (mut g, mut brush, mut pen, mut fmt) = (null_mut(), null_mut(), null_mut(), null_mut());
+        unsafe {
             GdipGetImageGraphicsContext(bitmap.cast(), &mut g);
             GdipSetPageUnit(g, UnitPixel);
             let scale = dpi as f32 / 96.;
@@ -217,6 +242,7 @@ impl Canvas {
         }
         Self {
             bitmap,
+            surface: None,
             g,
             brush,
             pen,
@@ -224,6 +250,8 @@ impl Canvas {
             fonts: HashMap::new(),
             ink: HashMap::new(),
             fox: Shape::logo(),
+            audio_samples: Vec::new(),
+            audio_bars: Vec::new(),
             width,
             height,
             dpi,
@@ -238,7 +266,11 @@ impl Canvas {
         if (width, height, dpi) == (self.width, self.height, self.dpi) {
             return;
         }
-        let mut next = Self::new(width, height, dpi);
+        let mut next = if self.surface.is_some() {
+            Self::screen(width, height, dpi)
+        } else {
+            Self::new(width, height, dpi)
+        };
         // Only the pixel buffer needs replacing during a same-monitor resize.
         if dpi == self.dpi {
             std::mem::swap(&mut self.fonts, &mut next.fonts);
@@ -247,6 +279,9 @@ impl Canvas {
         *self = next;
     }
     pub fn present(&self, dc: HDC) {
+        if self.blit(dc) {
+            return;
+        }
         unsafe {
             let mut dest = null_mut();
             GdipCreateFromHDC(dc, &mut dest);
@@ -481,17 +516,28 @@ impl Canvas {
 
     // Draw the silhouette directly. The visual center of a triangle is a
     // third of its width from the straight edge, not its bounding-box center.
-    pub fn playback(&self, b: Rect, playing: bool, bg: u32, fg: u32) {
-        let (x, y) = (b.cx(), b.cy());
-        self.fill(b, b.w / 2, bg);
+    pub fn playback(&self, area: Rect, radius: f32, playing: bool, bg: u32, fg: u32) {
+        let (x, y) = (area.cx(), area.cy());
+        let state = self.save_state();
+        unsafe {
+            GdipSetSmoothingMode(self.g, SmoothingModeAntiAlias8x8);
+            GdipFillEllipse(
+                self.g,
+                self.brush(bg),
+                x as f32 - radius,
+                y as f32 - radius,
+                2. * radius,
+                2. * radius,
+            );
+        }
         if playing {
             for offset in [-6, 2] {
                 self.fill(r(x + offset, y - 8, 4, 16), 2, fg);
             }
+            self.restore(state);
             return;
         }
         let path = Shape::new();
-        let state = self.save_state();
         unsafe {
             GdipTranslateWorldTransform(self.g, x as f32, y as f32, MatrixOrderPrepend);
             GdipAddPathLine(path.0, -5., -7.2, -5., 7.2);
@@ -538,7 +584,7 @@ impl Canvas {
     // Draw at device resolution: exactly one lit pixel followed by a one-pixel
     // gap even at fractional Windows scaling. Re-bin on resize, never re-decode.
     pub fn waveform(
-        &self,
+        &mut self,
         b: Rect,
         levels: &[f32],
         selection: (i32, i32),
@@ -557,11 +603,13 @@ impl Canvas {
         let mut bright = Vec::with_capacity(count);
         let selected = px(selection.0)..px(selection.1);
         if !levels.is_empty() && extent > 0. {
-            for i in 0..count {
-                let lo = i * levels.len() / count;
-                let hi = ((i + 1) * levels.len() / count).max(lo + 1);
-                // Preserve brief sounds even if several analysis windows map to a pixel.
-                let value = levels[lo..hi].iter().copied().fold(0., f32::max);
+            // Reuse the same whole-track scale while scrubbing or animating.
+            if self.audio_bars.len() != count || self.audio_samples != levels {
+                self.audio_samples.clear();
+                self.audio_samples.extend_from_slice(levels);
+                self.audio_bars = crate::waveform::bars(levels, count);
+            }
+            for (i, value) in self.audio_bars.iter().enumerate() {
                 let half = (value * extent).round() as i32;
                 if half < 1 {
                     continue;
@@ -634,14 +682,32 @@ impl Canvas {
         if s.is_empty() {
             return Rect::default();
         }
-        if let Some(rect) = self.ink.get(&(s, face, size)) {
+        self.measured_ink((s, face, size), |canvas, g| unsafe {
+            let font = canvas.font(face, size);
+            GdipSetStringFormatAlign(canvas.fmt, LEFT);
+            GdipDrawString(
+                g,
+                wide(s).as_ptr(),
+                -1,
+                font,
+                &r(0, 0, 176, 48).layout(),
+                canvas.fmt,
+                canvas.brush(0xffffff),
+            );
+        })
+    }
+    fn measured_ink(
+        &mut self,
+        key: (&'static str, u8, i32),
+        draw: impl FnOnce(&mut Self, *mut GpGraphics),
+    ) -> Rect {
+        if let Some(rect) = self.ink.get(&key) {
             return *rect;
         }
         let scale = self.dpi as f32 / 96.;
         let w = (176. * scale).ceil() as i32;
         let h = (48. * scale).ceil() as i32;
         let mut pixels = vec![0u32; (w * h) as usize];
-        let font = self.font(face, size);
         unsafe {
             let mut image = null_mut();
             let mut g = null_mut();
@@ -651,16 +717,7 @@ impl Canvas {
             GdipScaleWorldTransform(g, scale, scale, MatrixOrderAppend);
             GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit);
             GdipGraphicsClear(g, OPAQUE);
-            GdipSetStringFormatAlign(self.fmt, LEFT);
-            GdipDrawString(
-                g,
-                wide(s).as_ptr(),
-                -1,
-                font,
-                &r(0, 0, 176, 48).layout(),
-                self.fmt,
-                self.brush(0xffffff),
-            );
+            draw(self, g);
             GdipDeleteGraphics(g);
             GdipDisposeImage(image.cast());
         }
@@ -680,11 +737,159 @@ impl Canvas {
         } else {
             Rect::default()
         };
-        self.ink.insert((s, face, size), ink);
+        self.ink.insert(key, ink);
         ink
     }
     pub fn icon(&mut self, b: Rect, s: &'static str, size: i32, color: u32) {
         self.button_content(b, s, "", size, color);
+    }
+    // Keep the inter-button gaps fixed. Divide the space left after the
+    // three icon/title groups evenly among their six side margins.
+    pub fn format_row(&mut self, row: Rect) -> [(Rect, FormatTitle); 3] {
+        const GUTTER: i32 = 6;
+        const FORMAT_SYMBOL: u8 = 3;
+        let scale = self.dpi as f32 / 96.;
+        let available = row.w - 2 * GUTTER;
+        let compact = available / 3 < 96;
+        let icon = ((if compact { 14. } else { 16. }) * scale).round() as i32;
+        let gap = ((if compact { 4. } else { 6. }) * scale).round() as i32;
+        let size = if compact { 13 } else { 14 };
+        let titles = ["Video", "Audio", "Transcript"].map(|label| {
+            let glyph = self.measured_ink((label, FORMAT_SYMBOL, icon), |canvas, g| {
+                canvas.format_symbol(g, label, icon, 0, 0, 0xffffff);
+            });
+            FormatTitle {
+                label,
+                icon,
+                glyph,
+                gap,
+                size,
+                text: self.ink(label, 1, size),
+            }
+        });
+        let ink = titles.iter().map(FormatTitle::width).sum::<i32>() as f32 / scale;
+        let padding = (available as f32 - ink) / 3.;
+        // Round cumulative edges so the row ends exactly at the panel inset.
+        let mut offset = 0.;
+        let mut left = row.x;
+        titles.map(|title| {
+            offset += title.width() as f32 / scale + padding;
+            let right = row.x + offset.round() as i32;
+            let rect = r(left, row.y, right - left, row.h);
+            offset += GUTTER as f32;
+            left = right + GUTTER;
+            (rect, title)
+        })
+    }
+
+    // Put any one-pixel vertical remainder in the middle.
+    pub fn format_content(
+        &mut self,
+        b: Rect,
+        title: FormatTitle,
+        detail: &'static str,
+        fg: u32,
+        sub: u32,
+    ) {
+        let FormatTitle {
+            label,
+            icon,
+            glyph,
+            gap,
+            size,
+            text,
+        } = title;
+        let scale = self.dpi as f32 / 96.;
+        let px = |n: i32| (n as f32 * scale).round() as i32;
+        let caption = self.ink(detail, 0, 12);
+        let title_h = text.h.max(glyph.h);
+        let top = px(b.y + 1);
+        let bottom = px(b.bottom() - 1);
+        let pad = (bottom - top - title_h - caption.h + 1) / 3;
+        let title_y = top + pad;
+        let centered = |w| (px(b.x) + px(b.right()) - w + 1) / 2;
+        let left = centered(glyph.w + gap + text.w);
+        self.format_symbol(
+            self.g,
+            label,
+            icon,
+            left - glyph.x,
+            title_y + (title_h - glyph.h + 1) / 2 - glyph.y,
+            fg,
+        );
+        self.fixed_at(
+            left + glyph.w + gap,
+            title_y + (title_h - text.h + 1) / 2,
+            (label, 1, size),
+            text,
+            fg,
+        );
+        self.fixed_at(
+            centered(caption.w),
+            bottom - pad - caption.h,
+            (detail, 0, 12),
+            caption,
+            sub,
+        );
+    }
+    fn format_symbol(
+        &self,
+        g: *mut GpGraphics,
+        label: &str,
+        icon: i32,
+        x: i32,
+        y: i32,
+        color: u32,
+    ) {
+        let mut state = 0;
+        unsafe {
+            GdipSaveGraphics(g, &mut state);
+            GdipResetWorldTransform(g);
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias8x8);
+            GdipTranslateWorldTransform(g, x as f32 - 0.5, y as f32 - 0.5, MatrixOrderPrepend);
+            let unit = icon as f32 / 16.;
+            GdipScaleWorldTransform(g, unit, unit, MatrixOrderPrepend);
+            GdipSetPenWidth(self.pen, 1.35);
+            GdipSetPenColor(self.pen, OPAQUE | color);
+            let line = |x, y, right, bottom| {
+                GdipDrawLine(g, self.pen, x, y, right, bottom);
+            };
+            let outline = |rect| {
+                let path = Shape::round(rect, 2);
+                GdipDrawPath(g, self.pen, path.0);
+            };
+            match label {
+                "Video" => {
+                    outline(r(1, 2, 14, 12));
+                    for x in [4.5, 11.5] {
+                        line(x, 2., x, 14.);
+                    }
+                    for y in [6., 10.] {
+                        line(1., y, 4.5, y);
+                        line(11.5, y, 15., y);
+                    }
+                }
+                "Audio" => {
+                    GdipDrawArc(g, self.pen, 1.5, 1.5, 13., 13., 180., 180.);
+                    outline(r(2, 8, 4, 6));
+                    outline(r(10, 8, 4, 6));
+                }
+                "Transcript" => {
+                    let path = Shape::new();
+                    GdipAddPathLine(path.0, 3., 1.25, 9., 1.25);
+                    GdipAddPathLine(path.0, 13., 5.25, 13., 14.75);
+                    GdipAddPathLine(path.0, 13., 14.75, 3., 14.75);
+                    GdipClosePathFigure(path.0);
+                    GdipDrawPath(g, self.pen, path.0);
+                    line(9., 1.5, 9., 5.25);
+                    line(9., 5.25, 12.5, 5.25);
+                    line(5.75, 8.25, 10.25, 8.25);
+                    line(5.75, 11., 9.25, 11.);
+                }
+                _ => unreachable!(),
+            }
+            GdipRestoreGraphics(g, state);
+        }
     }
     pub fn button_content(
         &mut self,
@@ -729,9 +934,20 @@ impl Canvas {
     ) {
         let scale = self.dpi as f32 / 96.;
         let y = ((b.y + b.bottom()) as f32 * scale - ink.h as f32) * 0.5;
+        self.fixed_at(x, y.round() as i32, (s, face, size), ink, color);
+    }
+    fn fixed_at(
+        &mut self,
+        x: i32,
+        y: i32,
+        (s, face, size): (&str, u8, i32),
+        ink: Rect,
+        color: u32,
+    ) {
+        let scale = self.dpi as f32 / 96.;
         let layout = RectF {
             X: (x - ink.x) as f32 / scale,
-            Y: (y.round() - ink.y as f32) / scale,
+            Y: (y - ink.y) as f32 / scale,
             Width: 176.,
             Height: 48.,
         };

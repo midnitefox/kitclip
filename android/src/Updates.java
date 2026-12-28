@@ -16,6 +16,14 @@ final class Updates {
     private static final String FEED="https://api.github.com/repos/midnitefox/kitclip/releases?per_page=20";
     private static final long WINDOW=30*60*1000L;
 
+    static final String DAILY="dailyAppChecks";
+    static final String LAST="lastAppCheck";
+    static boolean enabled(SharedPreferences p){return p.getBoolean(DAILY,true);}
+    static boolean due(SharedPreferences p,long now){
+        long last=p.getLong(LAST,0);
+        return enabled(p)&&(last<=0||last>now||now-last>=86400000L);
+    }
+
     static long version(Context context) {
         try {
             return context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();

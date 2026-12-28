@@ -151,7 +151,7 @@ public final class Smoke extends Instrumentation {
             java.lang.reflect.Field data=Main.class.getDeclaredField("info");
             data.setAccessible(true);
             data.set(app,new Engine.Info(new org.json.JSONObject()
-                .put("title","A summer evening in the mountains").put("duration",210.89),
+                .put("title","A summer evening in the mountains").put("duration",210.89).put("filesize",40100000),
                 new org.json.JSONArray("[1080,720,360]")));
             java.lang.reflect.Field editing=Main.class.getDeclaredField("updating");
             editing.setAccessible(true);
@@ -171,6 +171,45 @@ public final class Smoke extends Instrumentation {
             refresh.setAccessible(true);refresh.invoke(app);
         }catch(Exception e){throw new AssertionError(e);}
     }
+    private void checkPlayer(View view)throws Exception {
+        Player player=view.findViewWithTag("player");
+        Timeline t=view.findViewWithTag("timeline");
+        runOnMainSync(player::performClick);
+        boolean[] playing={false};
+        for(int i=0;i<180&&!playing[0];i++){
+            Thread.sleep(100);
+            runOnMainSync(()->playing[0]=t.playhead>t.start+.10 && "Pause preview".contentEquals(player.getContentDescription()));
+        }
+        require(playing[0],"preview did not start at selected time");
+        double[] paused={0};
+        runOnMainSync(()->{player.performClick();paused[0]=t.playhead;});
+        Thread.sleep(220);
+        runOnMainSync(()->{
+            require(t.playhead==paused[0]&&t.playhead>=t.start-.1,"pause position");
+            player.performClick();
+        });
+        boolean[] resumed={false};
+        for(int i=0;i<60&&!resumed[0];i++){
+            Thread.sleep(100);
+            runOnMainSync(()->resumed[0]=t.playhead>paused[0]+.1);
+        }
+        require(resumed[0],"preview did not resume");
+        runOnMainSync(()->{player.stop();require(t.playhead<0&&player.media==null,"preview release");});
+        report.putString("player","selected start, playhead, pause, resume, release");
+    }
+    private void checkSpacing(View view){
+        int low=Integer.MAX_VALUE,high=0;
+        int limit=Math.round(48*view.getResources().getDisplayMetrics().density);
+        for(String title:new String[]{"Video\nMP4","Audio\nMP3","Transcript\nTXT"}){
+            Controls.Format f=(Controls.Format)find(view,title);
+            require(f!=null&&f.getWidth()>=limit&&f.getHeight()>=limit,"format size");
+            int space=f.getWidth()-f.titleWidth();
+            require(space>=0,"clipped format");
+            low=Math.min(low,space);high=Math.max(high,space);
+        }
+        if(((android.widget.LinearLayout)find(view,"Video\nMP4").getParent()).getOrientation()==0)
+            require(high-low<=1,"side padding");
+    }
     private void screen(String url) throws Exception {
         Intent intent=new Intent(getTargetContext(),Main.class).setAction(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT,"A sample ("+url+").")
@@ -179,7 +218,7 @@ public final class Smoke extends Instrumentation {
         Activity activity=startActivitySync(intent);
         View view=activity.getWindow().getDecorView();
         boolean[] ready={false};
-        for(int i=0;i<240 && !ready[0];i++){
+        for(int i=0;i<450 && !ready[0];i++){
             Thread.sleep(200);
             runOnMainSync(()->ready[0]=find(view,"Download video")!=null);
         }
@@ -192,7 +231,10 @@ public final class Smoke extends Instrumentation {
                 if(timeline.preview==null)return;
                 int count=0;for(Bitmap image:timeline.preview.tiles)if(image!=null)count++;
                 boolean sound=false;
-                if(timeline.preview.levels!=null)for(float v:timeline.preview.levels)if(v>0.2f){sound=true;break;}
+                if(timeline.preview.levels!=null){
+                    float[] bars=Core.bars(timeline.preview.levels,200);
+                    if(bars!=null)for(float v:bars)if(v>0.2f){sound=true;break;}
+                }
                 filled[0]=count==12&&sound&&timeline.preview.reveal>=.99f;
             });
         }
@@ -213,6 +255,7 @@ public final class Smoke extends Instrumentation {
         });
         boolean sample="readme".equals(scenario);
         if(sample)runOnMainSync(()->sample((Main)activity,view));
+        else checkPlayer(view);
         chooseNight((Main)activity,view,"Dark");
         for(String name:new String[]{"Dark","Light","Mocha"}){
             if(name.equals("Light"))switchTheme(view,true,false);
@@ -220,13 +263,14 @@ public final class Smoke extends Instrumentation {
             waitForIdleSync();
             touchTargets(view);
             boolean[] range={false};
-            runOnMainSync(()->range[0]=find(view,sample?"01:30.00 selected":"00:15.00 selected")!=null && find(view,"Download clip")!=null);
+            runOnMainSync(()->range[0]=find(view,sample?"01:30.00":"00:15.00")!=null && find(view,"Download clip")!=null);
             require(range[0],"dragged range lost in "+name);
             waitForIdleSync();
             Thread.sleep(300);
             Bitmap bmp=Bitmap.createBitmap(view.getWidth(),view.getHeight(),Bitmap.Config.ARGB_8888);
             runOnMainSync(()->{
                 view.draw(new Canvas(bmp));
+                checkSpacing(view);
                 checkIcon(view,"settings");checkIcon(view,"paste");
             });
             checkThemeSwitch(view,name);
@@ -267,7 +311,7 @@ public final class Smoke extends Instrumentation {
         require(find(view,"Best available")!=null,"Video quality");
         testUpdate((Main)activity,view);
         runOnMainSync(()->find(view,"Reset").performClick());
-        require(find(view,"Full length")!=null,"range reset");
+        require(find(view,"Duration")!=null&&find(view,"Download video")!=null,"range reset");
         runOnMainSync(activity::finish);
     }
 
@@ -332,6 +376,14 @@ public final class Smoke extends Instrumentation {
         require(Updates.select(rows,"x86_64",2).isEmpty(),"wrong ABI");
         rows.getJSONObject(0).put("prerelease",true);
         require(Updates.select(rows,"arm64-v8a",2).isEmpty(),"prerelease");
+        SharedPreferences checks=activity.getSharedPreferences("release-schedule-test",Context.MODE_PRIVATE);
+        checks.edit().clear().commit();
+        require(Updates.enabled(checks)&&Updates.due(checks,1000),"default release checks");
+        checks.edit().putLong(Updates.LAST,1000).commit();
+        require(!Updates.due(checks,86400999)&&Updates.due(checks,86401000),"24 hour schedule");
+        checks.edit().putBoolean(Updates.DAILY,false).commit();
+        require(!Updates.due(checks,90000000),"disabled release checks");
+        checks.edit().clear().commit();
         SharedPreferences p=Updates.pending(activity);
         long current=Updates.version(activity);
         for(long old:new long[]{current,current-1}){

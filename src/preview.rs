@@ -1,5 +1,5 @@
 //! FFmpeg decodes direct HTTP previews and explicitly selected local files. No embedded browser or media server.
-//! Keep at most one unpainted video frame and a short bounded audio queue.
+//! Bounded read-ahead isolates both pipes from renderer and device delays.
 use crate::{
     model::{Event, Notify},
     process,
@@ -69,11 +69,66 @@ pub enum Input {
 pub struct Request {
     pub input: Input,
     pub play: bool,
+    pub fps: f64,
     pub audio: bool,
     pub audio_only: bool,
     pub start: f64,
     pub end: f64,
     pub id: u64,
+}
+
+// Pacing belongs at presentation, not at the demuxer. Interleaved network
+// packets can contain half a second of audio before the next batch of video.
+#[derive(Default)]
+struct PlaybackClock(std::sync::Mutex<Option<(Instant, f64)>>);
+impl PlaybackClock {
+    fn update(&self, device: HWAVEOUT) {
+        use windows_sys::Win32::Media::{MMTIME, TIME_BYTES, TIME_MS, TIME_SAMPLES};
+        let mut t = MMTIME {
+            wType: TIME_SAMPLES,
+            ..Default::default()
+        };
+        // Called only on the device's owning thread while its handle is live.
+        let seconds = unsafe {
+            if waveOutGetPosition(device, &mut t, size_of::<MMTIME>() as u32) != 0 {
+                return;
+            }
+            match t.wType {
+                TIME_SAMPLES => t.u.sample as f64 / 48000.,
+                TIME_BYTES => t.u.cb as f64 / 192000.,
+                TIME_MS => t.u.ms as f64 / 1000.,
+                _ => return,
+            }
+        };
+        let mut anchor = self.0.lock().unwrap();
+        // Ignore small jitter from the device's reporting granularity.
+        if anchor.is_none_or(|(at, pos)| (seconds - pos - at.elapsed().as_secs_f64()).abs() > 0.025)
+        {
+            *anchor = Some((Instant::now(), seconds));
+        }
+    }
+    fn wait(&self, at: f64, step: f64, base: &mut Instant, stop: &AtomicBool) -> bool {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            let audio = *self.0.lock().unwrap();
+            let elapsed = audio.map_or_else(
+                || base.elapsed().as_secs_f64(),
+                |(t, n)| n + t.elapsed().as_secs_f64(),
+            );
+            let delay = at - elapsed;
+            if delay <= 0.001 {
+                // Rebase a silent stream after buffering instead of rushing to
+                // catch up. With sound, drop stale frames against device time.
+                if audio.is_none() && delay < -step {
+                    *base = Instant::now() - Duration::from_secs_f64(at);
+                }
+                return audio.is_none() || delay > -step;
+            }
+            thread::sleep(Duration::from_secs_f64(delay.min(0.012)));
+        }
+    }
 }
 
 const HEADER: u32 = size_of::<WAVEHDR>() as u32;
@@ -96,16 +151,17 @@ impl Wave {
             None
         }
     }
-    fn play(&self, mut reader: impl Read, stop: &AtomicBool) -> bool {
+    fn play(&self, mut reader: impl Read, stop: &AtomicBool, clock: &PlaybackClock) -> bool {
         // Headers and their PCM buffers remain pinned until the device returns them.
-        let mut buffers = [[0u8; 7680]; 4];
-        let mut heads = [WAVEHDR::default(); 4];
+        const SLOTS: usize = 18;
+        let mut buffers = vec![[0u8; 7680]; SLOTS];
+        let mut heads = [WAVEHDR::default(); SLOTS];
         let mut n = 0;
         unsafe {
             while !stop.load(Ordering::Relaxed) {
-                let index = n % 4;
+                let index = n % SLOTS;
                 let header = &raw mut heads[index];
-                if n >= 4 {
+                if n >= SLOTS {
                     while waveOutUnprepareHeader(self.0, header, HEADER) == WAVERR_STILLPLAYING {
                         if stop.load(Ordering::Relaxed) {
                             break;
@@ -128,6 +184,10 @@ impl Wave {
                 if size == 0 {
                     break;
                 }
+                #[cfg(test)]
+                if std::env::var_os("KITCLIP_PREVIEW_PROBE").is_some() {
+                    buf.fill(0);
+                }
                 header.write(WAVEHDR {
                     lpData: buf.as_mut_ptr(),
                     dwBufferLength: size as u32,
@@ -137,6 +197,9 @@ impl Wave {
                     || waveOutWrite(self.0, header, HEADER) != 0
                 {
                     break;
+                }
+                if n == 0 || n >= SLOTS {
+                    clock.update(self.0);
                 }
                 n += 1;
             }
@@ -223,9 +286,11 @@ fn decode(
     if strip && req.end > 24. {
         cmd.args(["-skip_frame", "nokey"]);
     }
-    if req.play {
-        cmd.arg("-re");
-    }
+    let fps = if req.fps.is_finite() {
+        req.fps.clamp(12., 30.)
+    } else {
+        30.
+    };
     if seek > 0. {
         cmd.args(["-ss", &seek.to_string()]);
     }
@@ -246,7 +311,9 @@ fn decode(
         }
         // End is exclusive. Decode a short window and keep the final
         // included frame, even when the marker falls between two frames.
-        let trim = if strip {
+        let trim = if req.play {
+            format!("fps=fps={fps:.8}:start_time=0:round=near,")
+        } else if strip {
             format!(
                 "fps=fps={:.10}:start_time=0:round=near,",
                 CELLS as f64 / req.end
@@ -275,7 +342,7 @@ fn decode(
             "1",
         ]);
         if req.play {
-            cmd.args(["-r", "24"]);
+            cmd.args(["-fps_mode", "passthrough", "-flush_packets", "1"]);
         }
         cmd.args(["-f", "rawvideo", "pipe:1"]);
     }
@@ -294,35 +361,58 @@ fn decode(
     let mut output = child.stdout.take().unwrap();
     let mut audio = child.stderr.take().unwrap();
     let started = Instant::now();
+    let clock = PlaybackClock::default();
     let ok = thread::scope(|scope| {
+        let playback = &clock;
         let sound = scope.spawn(move || {
             if req.audio
                 && let Some(device) = Wave::open()
             {
-                return device.play(audio, stop);
+                return device.play(audio, stop, playback);
             }
             let _ = std::io::copy(&mut audio, &mut std::io::sink());
             false
         });
+        let pacing = &clock;
         let video = scope.spawn(move || {
-            let mut n = 0;
-            if !req.audio_only {
-                while !stop.load(Ordering::Relaxed) {
-                    let mut pixels = vec![0u8; (w * h * 4) as usize];
-                    if output.read_exact(&mut pixels).is_err() {
+            if req.audio_only {
+                return false;
+            }
+            // Drain the video pipe independently so it can't starve the audio
+            // output while a decoded frame is waiting for its display time.
+            let (tx, rx) = std::sync::mpsc::sync_channel(if req.play { 18 } else { 0 });
+            thread::scope(|threads| {
+                threads.spawn(move || {
+                    let mut n = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut pixels = vec![0u8; (w * h * 4) as usize];
+                        if output.read_exact(&mut pixels).is_err() {
+                            break;
+                        }
+                        let at = req.play.then_some(req.start + n as f64 / fps);
+                        if tx.send(Frame { pixels, w, h, at }).is_err() {
+                            break;
+                        }
+                        n += 1;
+                    }
+                });
+                let mut base = None;
+                let mut shown = false;
+                for frame in rx {
+                    if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let frame = Frame {
-                        pixels,
-                        w,
-                        h,
-                        at: req.play.then_some(req.start + n as f64 / 24.),
-                    };
+                    if let Some(at) = frame.at {
+                        let origin = base.get_or_insert_with(Instant::now);
+                        if shown && !pacing.wait(at - req.start, 1. / fps, origin, stop) {
+                            continue;
+                        }
+                    }
                     frame_out(frame);
-                    n += 1;
+                    shown = true;
                 }
-            }
-            n > 0
+                shown
+            })
         });
         while matches!(child.try_wait(), Ok(None)) {
             if stop.load(Ordering::Relaxed)
@@ -398,6 +488,7 @@ impl Film {
             let mut req = Request {
                 input,
                 play: false,
+                fps: 30.,
                 audio: false,
                 audio_only: false,
                 start: 0.,

@@ -22,6 +22,8 @@ pub enum Hit {
     Settings,
     Theme(Color),
     ThemeSwitch,
+    AppDaily,
+    AppRelease,
     Daily,
     AutoInstall,
     KeepPrevious,
@@ -144,6 +146,7 @@ fn mix(from: u32, to: u32, t: f32) -> u32 {
 }
 
 const HOVER_SECONDS: f32 = 0.135;
+const PLAY_SECONDS: f32 = 0.080;
 const TILE_SECONDS: f32 = 0.17;
 struct HoverFade {
     began: Instant,
@@ -209,11 +212,19 @@ impl Ui {
         end
     }
     pub fn has_motion(&self) -> bool {
+        self.hover_motion.is_some() || self.layout_motion()
+    }
+    pub fn play_motion_only(&self) -> bool {
+        self.hover_motion
+            .as_ref()
+            .is_some_and(|fade| matches!((fade.old, self.hover), (Play, Blank) | (Blank, Play)))
+            && !self.layout_motion()
+    }
+    fn layout_motion(&self) -> bool {
         self.motion.is_some()
             || self.switch_motion.is_some()
             || self.range_moving()
             || self.wave_motion.is_some()
-            || self.hover_motion.is_some()
             || self.tile_motion.iter().any(Option::is_some)
     }
     pub fn set_hover(&mut self, hit: Hit, animate: bool) {
@@ -238,7 +249,13 @@ impl Ui {
             return 1.;
         }
         if let Some(fade) = &self.hover_motion {
-            let t = ease(fade.began, HOVER_SECONDS);
+            // A short ease-out makes the first movement visible immediately.
+            let t = if id == Play {
+                let time = (fade.began.elapsed().as_secs_f32() / PLAY_SECONDS).min(1.);
+                1. - (1. - time).powi(2)
+            } else {
+                ease(fade.began, HOVER_SECONDS)
+            };
             if id == fade.old {
                 return fade.old_amount * (1. - t);
             }
@@ -265,10 +282,15 @@ impl Ui {
     }
     pub fn tick(&mut self) -> bool {
         self.tick_range();
+        let hover_duration = if self.play_motion_only() {
+            PLAY_SECONDS
+        } else {
+            HOVER_SECONDS
+        };
         if self
             .hover_motion
             .as_ref()
-            .is_some_and(|f| ease(f.began, HOVER_SECONDS) >= 1.)
+            .is_some_and(|f| f.began.elapsed().as_secs_f32() >= hover_duration)
         {
             self.hover_motion = None;
         }
@@ -352,7 +374,11 @@ impl Scene<'_> {
         self.u.controls.push((id, b));
         if self.u.keyboard && self.u.focus == id {
             let ring = b.inset(-2, -2);
-            self.c.panel(ring, 10, self.p.accent, self.p.card);
+            if id == Play {
+                self.c.outline(ring, 10, 1., self.p.accent);
+            } else {
+                self.c.panel(ring, 10, self.p.accent, self.p.card);
+            }
         }
     }
     fn text(&mut self, b: Rect, s: &str) {
@@ -423,6 +449,16 @@ impl Scene<'_> {
             true,
             false,
         );
+        if self.a.app_available() {
+            self.button(
+                AppRelease,
+                r(w - 567, 15, 146, 34),
+                "Update available",
+                "",
+                true,
+                true,
+            );
+        }
         let track = r(w - 285, 15, 70, 34);
         self.control(ThemeSwitch, track);
         let color = self.a.settings.theme;
@@ -564,6 +600,54 @@ impl Scene<'_> {
             );
         }
     }
+    fn preview_overlay(&mut self, v: Rect, m: &crate::media::Media, register: bool) {
+        let (a, p) = (self.a, self.p);
+        if !a.playing || a.frame.is_none() || self.hot(Play) {
+            let (fg, muted) = if a.frame.is_some() {
+                self.c.shade(r(v.x, v.bottom() - 70, v.w, 70), 178);
+                (0xffffff, 0xd9d9df)
+            } else {
+                (p.fg, p.sub)
+            };
+            self.c.text(
+                r(v.x + 18, v.bottom() - 63, v.w - 36, 22),
+                format!("{}  ·  {}", m.source, m.creator).trim_end_matches([' ', '·']),
+                13,
+                false,
+                muted,
+                LEFT,
+            );
+            self.c.text(
+                r(v.x + 18, v.bottom() - 41, v.w - 36, 26),
+                &m.title,
+                16,
+                true,
+                fg,
+                LEFT,
+            );
+        }
+        if (a.local.is_some() || m.preview.is_some()) && !a.busy {
+            if register {
+                self.control(Play, v);
+                if !a.playing {
+                    self.c.remember_button(v);
+                }
+            }
+            if !a.playing || self.hot(Play) {
+                self.play_button(v);
+            }
+        }
+    }
+    fn play_button(&mut self, v: Rect) {
+        let hot = self.u.highlight(Play);
+        self.c.playback(
+            v,
+            21. + 2. * hot,
+            self.a.playing,
+            mix(self.p.accent, self.p.fg, hot),
+            self.p.on,
+        );
+    }
     fn preview(&mut self, b: Rect) {
         let a = self.a;
         let p = self.p;
@@ -616,40 +700,8 @@ impl Scene<'_> {
                 self.c.fill(v, 0, 0x0b0b0e);
                 self.c.frame(v, f);
             }
-            if !a.playing || a.frame.is_none() || self.hot(Play) {
-                let (fg, muted) = if a.frame.is_some() {
-                    self.c.shade(r(v.x, v.bottom() - 70, v.w, 70), 178);
-                    (0xffffff, 0xd9d9df)
-                } else {
-                    (p.fg, p.sub)
-                };
-                self.c.text(
-                    r(v.x + 18, v.bottom() - 63, v.w - 36, 22),
-                    format!("{}  ·  {}", m.source, m.creator).trim_end_matches([' ', '·']),
-                    13,
-                    false,
-                    muted,
-                    LEFT,
-                );
-                self.c.text(
-                    r(v.x + 18, v.bottom() - 41, v.w - 36, 26),
-                    &m.title,
-                    16,
-                    true,
-                    fg,
-                    LEFT,
-                );
-            }
-            if (a.local.is_some() || m.preview.is_some()) && !a.busy {
-                self.control(Play, v);
-                if !a.playing || self.hot(Play) {
-                    let hot = self.u.highlight(Play);
-                    let radius = 21 + (hot * 2.).round() as i32;
-                    let knob = r(v.cx() - radius, v.cy() - radius, radius * 2, radius * 2);
-                    self.c
-                        .playback(knob, a.playing, mix(p.accent, p.fg, hot), p.on);
-                }
-            } else if a.frame.is_none() {
+            self.preview_overlay(v, m, true);
+            if (a.busy || a.local.is_none() && m.preview.is_none()) && a.frame.is_none() {
                 self.c.icon(
                     r(v.x, v.cy() - 20, v.w, 40),
                     if m.audio_only { "\u{e8d6}" } else { "\u{e714}" },
@@ -768,8 +820,8 @@ impl Scene<'_> {
         use crate::media::tools::Extra;
         let text = a.extra == Extra::Transcript;
         let vocal = a.extra == Extra::Instrumental;
-        let w = (b.w - 12) / 3;
-        for (i, id) in [Video, Audio, Transcript].into_iter().enumerate() {
+        let row = self.c.format_row(r(b.x, y + 25, b.w, 54));
+        for (id, (t, title)) in [Video, Audio, Transcript].into_iter().zip(row) {
             let active = if text {
                 id == Transcript
             } else if a.audio {
@@ -782,12 +834,6 @@ impl Scene<'_> {
                     && a.media
                         .as_ref()
                         .is_some_and(|m| if id == Video { m.audio_only } else { m.silent }));
-            let t = r(
-                b.x + i as i32 * (w + 6),
-                y + 25,
-                if i == 2 { b.w - 2 * (w + 6) } else { w },
-                54,
-            );
             if enabled {
                 self.control(id, t)
             }
@@ -819,22 +865,8 @@ impl Scene<'_> {
                 _ => "TXT",
             };
             let fg = if enabled { p.fg } else { p.muted };
-            self.c.text(
-                r(t.x, t.y + 7, t.w, 20),
-                ["Video", "Audio", "Transcript"][i],
-                14,
-                true,
-                fg,
-                CENTER,
-            );
-            self.c.text(
-                r(t.x, t.y + 27, t.w, 19),
-                extra,
-                12,
-                false,
-                if enabled { p.sub } else { p.muted },
-                CENTER,
-            )
+            self.c
+                .format_content(t, title, extra, fg, if enabled { p.sub } else { p.muted });
         }
         let y = y + 84 + g;
         let local_video = a.local.is_some() && !a.audio;
@@ -1479,7 +1511,7 @@ impl Scene<'_> {
             .controls
             .retain(|(k, _)| matches!(k, Close | Minimize | Maximize | Settings | ThemeSwitch));
         self.u.controls.insert(0, (Overlay, r(0, 0, w, h)));
-        let b = r(w / 2 - 226, ((h - 488) / 2).max(66), 452, 488);
+        let b = r(w / 2 - 226, ((h - 536) / 2).max(66), 452, 536);
         self.c.panel(b, 16, p.rim, p.card);
         self.control(Blank, b);
         let content = b.inset(20, 0);
@@ -1599,17 +1631,35 @@ impl Scene<'_> {
             ready,
             true,
         );
+        self.c.fill(r(x, y + 450, width, 1), 0, p.line);
+        self.preference(
+            AppDaily,
+            r(x, y + 460, 246, 34),
+            "Daily Kitclip update checks",
+            prefs.app_daily,
+            true,
+        );
+        let newer = a.app_available();
+        self.button(
+            AppRelease,
+            r(x + 258, y + 460, 154, 34),
+            if newer { "View release" } else { "Check now" },
+            "",
+            a.app_check.is_none(),
+            newer,
+        );
         self.small(
-            r(x, y + 442, 172, 30),
+            r(x, y + 494, 160, 26),
             concat!("Kitclip ", env!("CARGO_PKG_VERSION")),
         );
+        let note = if newer {
+            format!("{} available", prefs.app_tag)
+        } else {
+            a.app_note.to_owned()
+        };
         self.c.text(
-            r(x + 174, y + 442, width - 174, 30),
-            if !ready && idle {
-                "Waiting for media to finish"
-            } else {
-                "yt-dlp + FFmpeg"
-            },
+            r(x + 164, y + 494, width - 164, 26),
+            &note,
             13,
             false,
             p.sub,
@@ -1692,4 +1742,58 @@ pub fn render(c: &mut Canvas, u: &mut Ui, a: &App) {
     } else {
         scene.popup()
     }
+}
+
+// A decoded frame doesn't change any controls. Keep the rest of the
+// window intact, including the waveform and the filmstrip under the cursor.
+pub fn playback_frame(c: &mut Canvas, u: &mut Ui, a: &App) -> bool {
+    if u.modal
+        || u.menu.is_some()
+        || a.target.is_some()
+        || u.down != Blank
+        || u.hover == Reset
+        || !a.queue.is_empty()
+        || (u.has_motion() && !u.play_motion_only())
+    {
+        return false;
+    }
+    let Some(v) = u.bounds(Play) else {
+        return false;
+    };
+    if !a.playing {
+        if !c.restore_button() {
+            return false;
+        }
+        let mut scene = Scene {
+            c,
+            u,
+            a,
+            p: a.settings.theme.colors(),
+            limit: None,
+        };
+        scene.play_button(v);
+        return true;
+    }
+    let (Some(f), Some(m)) = (&a.frame, &a.media) else {
+        return false;
+    };
+    let t = u.track;
+    if f.at.is_none() || t.w <= 0 || a.duration() <= 0. || !c.restore_head() || !c.movie(v, f) {
+        return false;
+    }
+    let mut scene = Scene {
+        c,
+        u,
+        a,
+        p: a.settings.theme.colors(),
+        limit: None,
+    };
+    if scene.hot(Play) {
+        scene.c.clip(r(v.x, v.y - 16, v.w, v.h + 16), 14);
+        scene.preview_overlay(v, m, false);
+        scene.c.reset_clip();
+    }
+    let pos = (a.position / a.duration()).clamp(0., 1.);
+    scene.playhead(t, t.x + (pos * t.w as f64).round() as i32);
+    true
 }

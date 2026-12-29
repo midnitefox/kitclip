@@ -1,6 +1,6 @@
 # Kitclip for Android
 
-[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.2/Kitclip-Android-arm64-v8a-6.apk) · [Third-party notices and sources](NOTICES.md)
+[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.3/Kitclip-Android-arm64-v8a-7.apk) · [Third-party notices and sources](NOTICES.md)
 
 Use the folder button to open a recording, share a video from another app, or paste one or more web links. Tap the preview to play, pause or resume the selection. Follow the playhead across the thumbnails and check the duration and estimated file size below. Drag the handles to see the marked frame or tap a time to enter it. **Most replayed** appears when the source supplies a replay graph. For a playlist, review estimated sizes and choose **Download all**. Finished files remain if the queue is canceled.
 
@@ -24,9 +24,9 @@ For a public build, pass `--release-alias` followed by the existing signing cert
 
 ## App and downloader updates
 
-**Daily Kitclip update checks** is on by default. Turn it off in Settings to check manually. When a compatible release is available, tap **Update** to open the release page. Android asks before installing an APK.
+**Daily Kitclip update checks** is on by default. Turn it off in Settings to check manually. When a compatible release is available, tap **Update** to download the APK. Kitclip verifies its checksum, version, package name and signing identity. Android may ask you to enable **Allow from this source** for Kitclip. Return to Kitclip and confirm the update in Android.
 
-Settings shows the packaged yt-dlp version. **Check for updates** checks the public Kitclip releases on GitHub. **Update and Retry** appears when the downloader fails to read a source. It repeats the failed operation once if no newer app is available. If there is a release, Kitclip opens the official release page. Install the signed APK and reopen the app within 30 minutes. Android handles installation and checks the signing identity.
+Settings shows the packaged yt-dlp version. **Check for updates** checks the public Kitclip releases on GitHub. **Update and Retry** appears when the downloader fails to read a source. It repeats the failed operation once if no newer app is available. If an update is available, confirm installation in Android, then reopen Kitclip within 30 minutes to retry.
 
 While waiting for an upgrade requested with **Update and Retry**, the app saves the link and clip options in private preferences excluded from backup. It clears the request on reopening, including if the installation was skipped or the retry expired. It only retries after a version increase and checks that the selected format and time range are still available. Release checks send no media links.
 
@@ -38,6 +38,7 @@ Run `cargo test --locked --manifest-path android/native/Cargo.toml` for the shar
 
 Build `python -B android/build.py --abi x86_64 --test` for an isolated Android SDK emulator named `kitclip36` on port 5582. The test APK includes instrumentation and is debuggable. Keep it on the test emulator. Set `KITCLIP_TOOLS` to the directory with Windows FFmpeg and FFprobe if Kitclip is installed somewhere other than its standard per-user location.
 
+- `python -B android/check.py installer` verifies a local test APK and the Android installer handoff. It stops before granting permission or installing the fixture.
 - `python -B android/check.py` installs the test APK and serves generated media over a temporary loopback connection. The test exports the full video, a precise clip and an MP3 through MediaStore, checks tracks and times, exercises the share intent and moves the timeline handles. Test content is removed from the public Downloads collection. Rendered screens and sample exports stay under `target/android`.
 - `python -B android/check.py readme` renders the same sample clip as the Windows README in all three themes.
 - `python -B android/check.py ui` checks the link, timeline, theme controls and retry button with the generated sample.

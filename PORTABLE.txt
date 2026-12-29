@@ -38,6 +38,10 @@ to 40 MiB may download in the background. It is removed after analysis.
 Most replayed jumps to a popular section on supported sites.
 
 The switch beside the gear toggles Light and your chosen dark theme.
+Choose Install update to download a signed Kitclip update and restart.
+Save unfinished work first. Kitclip keeps a .bak copy of the previous
+executable beside Kitclip.exe and leaves your data and bin folders alone.
+
 Settings controls daily GitHub checks, automatic installation of verified
 yt-dlp updates, the release channel and rollback. Update and Retry checks
 for a fix and repeats the failed operation with your current choices.

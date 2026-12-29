@@ -2,7 +2,7 @@
 
 Trim a recording, save a playlist, export audio or make a transcript from a link or local video. Both apps include yt-dlp and FFmpeg.
 
-**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.2/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.2/Kitclip-Android-arm64-v8a-6.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.2)
+**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.3/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.3/Kitclip-Android-arm64-v8a-7.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.3)
 
 | Light | Dark |
 |:---:|:---:|
@@ -19,7 +19,7 @@ Trim a recording, save a playlist, export audio or make a transcript from a link
 
 ## Get started
 
-**Windows** · Extract the entire archive to a writable folder and open **Kitclip.exe**. Keep the folder together. To upgrade, extract to a new folder and copy your previous `data` folder across to keep your settings.
+**Windows** · Extract the entire archive to a writable folder and open **Kitclip.exe**. Keep the folder together. If upgrading from v1.2.2 or earlier, extract to a new folder and copy your previous `data` folder across to keep your settings.
 
 **Android preview** · Install the APK on a 64-bit ARM phone running Android 10 or later. Share a recording, paste links or use the folder button to open a local file. Pick a format, drag the handles and keep Kitclip open until saving finishes. Change **Save to** to use a different folder. The preview was tested on an emulator. Devices using 16 KB memory pages may have compatibility issues. [Android details](android/README.md)
 
@@ -60,7 +60,10 @@ Click or drag the switch beside the gear to move between Light and your chosen d
 
 ### Kitclip updates
 
-Windows and Android check GitHub for a compatible Kitclip release once a day while the app is open. **Daily Kitclip update checks** is on by default in Settings. If a new version is available, use the update button at the top of the window to view the release and choose when to install it. The check sends no media links.
+Windows and Android check GitHub for a compatible Kitclip release once a day while the app is open. **Daily Kitclip update checks** is on by default in Settings. The check sends no media links. You choose when to install. If you’re on v1.2.2 or earlier, use the downloads above once to get the new updater.
+
+- **Windows** — Select **Install update**. Kitclip verifies the signed download, backs up the current executable and restarts. Finish your clip first because restarting clears the selection and queue. The `data` and `bin` folders stay in place.
+- **Android** — Tap **Update**. Kitclip checks the APK’s size, checksum, app ID, version and signer. Android may ask you to allow installs from Kitclip the first time. Confirm the update in Android.
 
 ### Downloader updates
 
@@ -101,6 +104,8 @@ The Windows app draws its own controls and window frame using Win32 and GDI+. It
 On Windows x64 with Rust, MSVC build tools and the Windows SDK, run `./Build.ps1` in PowerShell to create `dist/Kitclip.exe`. This standalone build looks for tools in a sibling `bin` folder, then beside the executable, then on PATH. It saves preferences under `%LOCALAPPDATA%\Kitclip` and can import previous Clipline settings.
 
 Run `./scripts/Portable.ps1` after building to create the portable folder and archive. Packaging uses curl and 7-Zip. The script pins [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12), [FFmpeg and FFprobe](https://www.gyan.dev/ffmpeg/builds/) and [QuickJS-NG](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0). It checks download hashes, includes upstream notices and tests the archive. The `portable.flag` file selects portable preferences.
+
+For an official Windows update, run `./scripts/Sign-Update.ps1 -OutputDirectory dist/v<version>` on the signing machine after packaging. Attach the resulting `.update` and `.update.sig` files to the same stable release as the archive. Kitclip checks the GitHub file digest and the signature over the platform, version tag and SHA-256 hash. Use the full archive for a first install or a change to the bundled tools.
 
 - `cargo test --release --locked -- --test-threads=1` checks links, preferences, hidden-window controls and rendered alignment at different display scales across all three themes.
 - `node tests/media.cjs` uses a twelve-second local video to exercise previews, clipping, downloads and cancellation. It requires Node.js and the media tools for development.

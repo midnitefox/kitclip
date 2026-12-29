@@ -35,6 +35,8 @@ public final class Main extends Activity {
     private JSONObject resume;
     Callable<String> releaseCheck=()->Updates.check(Updates.version(this));
     private Button releaseButton;
+    private AppInstall install;
+    private boolean waitingToCommit;
     private boolean dailyRunning;
     private final Runnable dailyCheck=this::checkDaily;
     private int qualityIndex;
@@ -208,8 +210,8 @@ public final class Main extends Activity {
         header.addView(fox,dp(30),dp(30));
         flex(header,text("Kitclip",21,ui.fg,true),48,9);
         releaseButton=ui.new Action("Update",Mark.DOWNLOAD,false,
-                ()->openRelease(availableUpdate(),false));
-        releaseButton.setContentDescription("View Kitclip update");
+                ()->beginInstall(availableUpdate(),false));
+        releaseButton.setContentDescription("Download and install Kitclip update");
         header.addView(releaseButton,-2,dp(48));
         displayUpdate();
         switcher=new ThemeSwitch(this,theme==1,ui);
@@ -376,6 +378,9 @@ public final class Main extends Activity {
         showEstimate();
         boolean canReset=!saving && trim.clipped();
         if(reset.isEnabled()!=canReset){reset.setEnabled(canReset);ui.style(reset,false);}
+        if(install!=null&&install.committed){
+            action.setIcon(Mark.DOWNLOAD);action.setText("Waiting for Android");return;
+        }
         if(checking || offer){
             action.setIcon(checking?Mark.CANCEL:Mark.RESET);
             action.setText(checking?"Cancel":"Update and Retry");
@@ -436,9 +441,10 @@ public final class Main extends Activity {
         advanced.setEnabled(ready&&!saving);
         ui.style(quality,false);ui.style(advanced,false);
         result.setVisibility(saved==null?View.GONE:View.VISIBLE);
-        progress.setVisibility(engine!=null?View.VISIBLE:View.GONE);
+        releaseButton.setEnabled(engine==null&&!saving);
+        progress.setVisibility(engine!=null||install!=null?View.VISIBLE:View.GONE);
         status.setVisibility(status.getText().length()>0||engine!=null?View.VISIBLE:View.GONE);
-        action.setEnabled((ready&&(!group||remaining()>0))||engine!=null||(!ready&&link.length()>0)||!next.isEmpty());
+        action.setEnabled(install!=null?!install.committed:(ready&&(!group||remaining()>0))||engine!=null||(!ready&&link.length()>0)||!next.isEmpty());
         ui.style(action,true);rangeChanged();
     }
     private void drawQueue(){
@@ -574,7 +580,7 @@ public final class Main extends Activity {
         });
         TextView note=add(pane,text(Updates.engine(this)+"  ·  Updated with Kitclip",14,ui.sub,false),-1,14);
         Button check=add(pane,ui.row("Check for updates",Mark.RESET,null,()->{}),48,4);
-        check.setEnabled(engine==null && !checking);
+        check.setEnabled(engine==null && !checking && !saving);
         check.setOnClickListener(v->{
             Dialog current=dialog;
             check.setEnabled(false);check.setText("Checking…");
@@ -586,8 +592,8 @@ public final class Main extends Activity {
                 else if(tag.isEmpty())note.setText("No newer Android release available.");
                 else {
                     note.setText("Kitclip "+tag+" is available.");
-                    check.setText("View update");
-                    check.setOnClickListener(b->openRelease(tag,false));
+                    check.setText("Download and install");
+                    check.setOnClickListener(b->beginInstall(tag,false));
                 }
             });
         });
@@ -680,6 +686,11 @@ public final class Main extends Activity {
     }
     @Override public void onActivityResult(int request,int code,Intent data){
         super.onActivityResult(request,code,data);
+        if(request==19&&install!=null){
+            if(getPackageManager().canRequestPackageInstalls())commitInstall(install);
+            else installFailed(install,"Installation permission was not granted.");
+            return;
+        }
         if(request==18&&code==RESULT_OK&&data!=null&&data.getData()!=null&&!saving)setFolder(data.getData());
         if(request==17&&code==RESULT_OK&&data!=null&&data.getData()!=null&&!saving)openLocal(data.getData());
     }
@@ -876,38 +887,83 @@ public final class Main extends Activity {
                 offer=true;status.setText("Could not check for updates. Try again.");refresh();
             }else if(tag.isEmpty()){
                 perform();
-            }else openRelease(tag,true);
+            }else beginInstall(tag,true);
         });
     }
-    private void openRelease(String tag,boolean retry){
-        if(tag.isEmpty())return;
+    private void beginInstall(String tag,boolean retry){
+        if(tag.isEmpty()||install!=null||engine!=null||saving)return;
+        if(dialog!=null)dialog.dismiss();
+        handler.removeCallbacks(inspectLater);
+        unfocus();player.stop();
+        if(idle!=null){idle.cancel();idle=null;}
+        install=new AppInstall(this,tag,retry);
+        checking=saving=true;offer=false;
+        refresh();
+        installProgress(install,"Preparing Kitclip "+tag,-1);
+        worker.execute(install::run);
+    }
+
+    void installProgress(AppInstall task,String label,int percent){
+        if(task!=install)return;
+        status.setText(percent<0?label:label+"  ·  "+percent+"%");
+        status.setVisibility(View.VISIBLE);
+        progress.setVisibility(View.VISIBLE);progress.setIndeterminate(percent<0);
+        if(percent>=0)progress.setProgress(percent);
+    }
+    void installFailed(AppInstall task,String message){
+        if(task==null||task!=install)return;
+        install=null;waitingToCommit=false;task.cancel();checking=saving=false;
+        offer=task.retry&&next.isEmpty();
+        Updates.pending(this).edit().clear().apply();
+        status.setText(message);refresh();
+    }
+
+    void installPrepared(AppInstall task){
+        if(task!=install||isFinishing()||isDestroyed())return;
+        if(!hasWindowFocus()){waitingToCommit=true;return;}
+        if(!getPackageManager().canRequestPackageInstalls()){
+            installProgress(task,"Android needs permission to install this update.",-1);
+            new AlertDialog.Builder(this)
+                .setTitle("Allow Kitclip to install updates?")
+                .setMessage("Enable “Allow from this source” for Kitclip, then return to confirm the update in Android.")
+                .setPositiveButton("Open settings",(d,w)->{
+                    try{startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:"+getPackageName())),19);}
+                    catch(RuntimeException e){installFailed(task,"Could not open Android’s installation settings.");}
+                })
+                .setNegativeButton("Cancel",(d,w)->installFailed(task,"Update cancelled."))
+                .setOnCancelListener(d->installFailed(task,"Update cancelled.")).show();
+        }else commitInstall(task);
+    }
+    void commitInstall(AppInstall task){
+        if(task!=install||task.cancelled||task.committed)return;
         try{
-            if(retry){
+            if(task.retry){
                 JSONObject job=new JSONObject().put("url",url).put("download",info!=null)
                     .put("name",fileName).put("audio",audio).put("fast",fast)
                     .put("quality",choices()[qualityIndex]).put("start",trim.start)
                     .put("end",trim.clipped()?trim.end:0)
                     .put("text",asText).put("music",instrumental)
                     .put("vExt",videoExt).put("aExt",audioExt).put("metadata",metadata).put("rate",rate).put("retries",retries);
-                Updates.pending(this).edit().putLong("created",System.currentTimeMillis())
-                    .putLong("version",Updates.version(this)).putString("job",job.toString()).apply();
-                status.setText("Install the update and reopen Kitclip within 30 minutes to retry.");
-                refresh();
+                if(!Updates.pending(this).edit().putLong("created",System.currentTimeMillis())
+                        .putLong("version",Updates.version(this)).putString("job",job.toString()).commit())
+                    throw new IOException();
             }
-            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(Updates.RELEASES+tag)));
-        }catch(ActivityNotFoundException|JSONException e){
-            if(retry){Updates.pending(this).edit().clear().apply();offer=true;refresh();}
-            Toast.makeText(this,"Could not open the update page.",Toast.LENGTH_SHORT).show();
+            task.commit();
+            refresh();
+            installProgress(task,task.retry?"Confirm in Android, then reopen Kitclip to retry.":"Confirm the update in Android.",-1);
+        }catch(Exception e){installFailed(task,"Android could not start the update.");}
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused&&install!=null){
+            if(waitingToCommit){waitingToCommit=false;installPrepared(install);}
+            else install.showApproval();
         }
     }
     @Override protected void onResume(){
         super.onResume();
         handler.removeCallbacks(dailyCheck);handler.postDelayed(dailyCheck,2500);
-        // Returning without installing cancels the handoff.
-        if(Updates.pending(this).contains("job")){
-            Updates.pending(this).edit().clear().apply();
-            status.setText("Update not installed. You can retry the original request.");refresh();
-        }
     }
     private void restoreClip(JSONObject job){
         audio=job.optBoolean("audio");
@@ -927,6 +983,7 @@ public final class Main extends Activity {
         refresh();perform();
     }
     private void perform(){
+        if(install!=null){if(!install.committed)installFailed(install,"Update cancelled.");return;}
         if(engine!=null||checking){stop();status.setText("Cancelled");refresh();return;}
         if(!next.isEmpty()){String pending=next;next="";accept(pending);return;}
         if(info==null){inspect();return;}
@@ -978,6 +1035,7 @@ public final class Main extends Activity {
     }
     @Override protected void onPause(){handler.removeCallbacks(dailyCheck);player.stop();if(idle!=null){idle.cancel();idle=null;}super.onPause();}
     @Override protected void onDestroy(){
+        if(install!=null&&!install.committed)install.cancel();
         if(dialog!=null)dialog.dismiss();if(idle!=null)idle.cancel();stop();clearSource();previews.shutdown();worker.shutdownNow();super.onDestroy();
     }
 }

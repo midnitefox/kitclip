@@ -453,9 +453,13 @@ impl Scene<'_> {
             self.button(
                 AppRelease,
                 r(w - 567, 15, 146, 34),
-                "Update available",
+                if self.a.installing {
+                    "Updating…"
+                } else {
+                    "Install update"
+                },
                 "",
-                true,
+                self.a.can_install(),
                 true,
             );
         }
@@ -1408,7 +1412,9 @@ impl Scene<'_> {
             }
             return;
         }
-        let label = if a.busy {
+        let label = if a.restarting {
+            "Restarting…"
+        } else if a.busy {
             "Cancel"
         } else if !a.queue.is_empty() {
             if a.queue
@@ -1455,8 +1461,9 @@ impl Scene<'_> {
             } else {
                 "\u{e896}"
             },
-            a.busy
+            (a.busy && !a.restarting)
                 || (!a.loading
+                    && !a.busy
                     && a.media.is_some()
                     && (a.queue.is_empty()
                         || a.queue
@@ -1643,9 +1650,9 @@ impl Scene<'_> {
         self.button(
             AppRelease,
             r(x + 258, y + 460, 154, 34),
-            if newer { "View release" } else { "Check now" },
+            if newer { "Install update" } else { "Check now" },
             "",
-            a.app_check.is_none(),
+            a.app_check.is_none() && (!newer || a.can_install()),
             newer,
         );
         self.small(

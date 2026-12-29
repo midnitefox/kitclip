@@ -371,6 +371,39 @@ public final class Smoke extends Instrumentation {
         String json="[{'tag_name':'v2','draft':false,'prerelease':false,'assets':["+
                 "{'state':'uploaded','name':'Kitclip-Android-arm64-v8a-3.apk'}]}]";
         org.json.JSONArray rows=new org.json.JSONArray(json);
+
+        org.json.JSONObject file=rows.getJSONObject(0).getJSONArray("assets").getJSONObject(0);
+        require(Updates.select(rows,"arm64-v8a",2).isEmpty(),"missing digest");
+        file.put("size",3).put("digest","sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        require(Updates.find(rows,"arm64-v8a",2,"v3")==null,"changed release");
+        Updates.Release asset=Updates.find(rows,"arm64-v8a",2,"v2");
+        require(AppInstall.trusted(new java.net.URL("https://release-assets.githubusercontent.com/test"))
+            && !AppInstall.trusted(new java.net.URL("https://github.com.invalid/test"))
+            && !AppInstall.trusted(new java.net.URL("http://github.com/test")),"download hosts");
+        AppInstall install=new AppInstall(activity,"v2",false);
+        for(String payload:new String[]{"abc","ab","abd","abcd"}){
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            boolean ok=false;
+            try{
+                install.receive(new ByteArrayInputStream(payload.getBytes("UTF-8")),out,asset);
+                ok=true;
+            }catch(IOException expected){}
+            require(ok==payload.equals("abc"),"update integrity");
+        }
+        File currentApk=new File(activity.getApplicationInfo().sourceDir);
+        boolean rejected=false;
+        try{AppInstall.verify(activity,currentApk,Updates.version(activity));}catch(IOException expected){rejected=true;}
+        require(rejected,"reject same version");
+        android.content.pm.PackageInstaller installer=activity.getPackageManager().getPackageInstaller();
+        int before=installer.getMySessions().size();
+        try{
+            install.prepare(currentApk);
+            require(installer.getMySessions().size()==before+1,"Android install session");
+        }finally{install.cancel();}
+        boolean cancelled=false;
+        try{install.receive(new ByteArrayInputStream("abc".getBytes("UTF-8")),new ByteArrayOutputStream(),asset);}
+        catch(InterruptedIOException expected){cancelled=true;}
+        require(cancelled,"cancel update");
         require(Updates.select(rows,"arm64-v8a",2).equals("v2"),"Android release");
         require(Updates.select(rows,"arm64-v8a",3).isEmpty(),"same release");
         require(Updates.select(rows,"x86_64",2).isEmpty(),"wrong ABI");
@@ -421,6 +454,35 @@ public final class Smoke extends Instrumentation {
         }
     }
 
+    // Test the real OS callback, stopping before any permission or installation.
+    private void installerTest(Context app)throws Exception{
+        Main activity=(Main)startActivitySync(new Intent(app,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        File apk=new File(activity.getFilesDir(),"installer-fixture.apk");
+        AppInstall task=new AppInstall(activity,"vtest",false);
+        long version=Updates.version(activity);
+        java.util.concurrent.CountDownLatch approval=new java.util.concurrent.CountDownLatch(1);
+        ActivityMonitor monitor=new ActivityMonitor(){
+            @Override public ActivityResult onStartActivity(Intent intent){
+                if(intent.hasExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID))approval.countDown();
+                return new ActivityResult(Activity.RESULT_CANCELED,null);
+            }
+        };
+        addMonitor(monitor);
+        try{
+            AppInstall.verify(activity,apk,version+1);
+            task.prepare(apk);
+            runOnMainSync(()->{
+                try{task.commit();}catch(Exception error){throw new AssertionError(error);}
+            });
+            require(approval.await(20,java.util.concurrent.TimeUnit.SECONDS),"Missing system approval");
+            require(Updates.version(activity)==version,"Unexpected installation");
+            report.putString("installer","Verified test signer, staged update and received Android confirmation request");
+        }finally{
+            removeMonitor(monitor);task.cancel();apk.delete();
+            runOnMainSync(activity::finish);
+        }
+    }
+
     @Override public void onStart(){
         Context app=getTargetContext();
         boolean live="youtube".equals(scenario);
@@ -449,6 +511,7 @@ public final class Smoke extends Instrumentation {
                             diagnostic+=" "+term;
                 }
             });
+            if("installer".equals(scenario)){installerTest(app);finish(Activity.RESULT_OK,report);return;}
             if("features".equals(scenario)){features(engine,url);finish(Activity.RESULT_OK,report);return;}
             if("tools".equals(scenario)){audioTools(engine);finish(Activity.RESULT_OK,report);return;}
             if("ui".equals(scenario) || "readme".equals(scenario)){

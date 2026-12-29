@@ -86,6 +86,25 @@ def stage_fixture(path, name):
         raise RuntimeError('Emulator fixture changed during transfer')
 
 
+def installer_fixture():
+    """A tiny, code-free newer package, signed only by the emulator's test key."""
+    import tempfile
+    import xml.etree.ElementTree as ET
+    import build
+    with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+        tmp=Path(folder)
+        manifest=ET.parse(build.PROJECT/'AndroidManifest.xml').getroot()
+        code=int(manifest.attrib['{http://schemas.android.com/apk/res/android}versionCode'])
+        (tmp/'AndroidManifest.xml').write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+            package="{APP}" android:versionCode="{code+1}">
+            <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
+            <application android:hasCode="false" android:label="Kitclip test"/>
+        </manifest>''')
+        build.run(build.AAPT,'link','-I',build.API,'--manifest',tmp/'AndroidManifest.xml','-o',tmp/'aligned.apk')
+        build.sign(tmp,tmp/'fixture.apk',None)
+        stage_fixture(tmp/'fixture.apk','installer-fixture.apk')
+
+
 def check(scenario):
     if subprocess.check_output(ADB+['emu','avd','name']).splitlines()[0] != b'kitclip36':
         raise RuntimeError('Select the isolated kitclip36 emulator on port 5582.')
@@ -99,6 +118,8 @@ def check(scenario):
     if not apk.exists():
         raise RuntimeError('Build the x86_64 --test APK first.')
     subprocess.run(ADB+['install','--no-incremental','-r',apk],check=True,timeout=90)
+    if scenario=='installer':
+        installer_fixture()
     if scenario=='readme':
         stage_fixture(BUILD.parent/'sample.png','demo.png')
     if scenario=='tools':
@@ -137,5 +158,5 @@ def check(scenario):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube','readme','features','tools'],default='full')
+    parser.add_argument('scenario',nargs='?',choices=['full','ui','youtube','readme','features','tools','installer'],default='full')
     check(parser.parse_args().scenario)

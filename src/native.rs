@@ -424,6 +424,9 @@ impl State {
             command(self.hwnd, cmd);
             return;
         }
+        if self.app.installing && (id != Download || self.app.restarting) {
+            return;
+        }
         let previous = self.ui.displayed_range(&self.app);
         let a = &mut self.app;
         match id {
@@ -476,9 +479,11 @@ impl State {
                 a.persist();
             }
             AppRelease if a.app_available() => {
-                let mut browser = Command::new("explorer.exe");
-                if browser.arg(crate::updater::app::PAGE).spawn().is_err() {
-                    a.note("Could not open the Kitclip release page.", true);
+                if a.can_install() {
+                    self.ui.modal = false;
+                    self.ui.menu = None;
+                    self.ui.focus = Blank;
+                    a.install_app();
                 }
             }
             AppRelease => a.check_app(),
@@ -1128,7 +1133,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         s.ui.reveal_tiles(tiles);
                         SetTimer(hwnd, SLIDE, 15, None);
                     }
-                    if s.closing && !s.app.busy && s.app.updating.is_none() {
+                    if s.app.exit_after_update
+                        || (s.closing && !s.app.busy && s.app.updating.is_none())
+                    {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
                     redraw(hwnd);

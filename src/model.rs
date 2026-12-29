@@ -37,6 +37,8 @@ pub enum Field {
 pub enum Event {
     Loaded(Result<Media, String>),
     AppChecked(Option<String>),
+    AppStage(updater::app::Stage),
+    AppInstalled(Result<(), String>),
     Update(Request, Result<Report, String>),
     Progress(media::Status),
     List(Vec<String>),
@@ -82,6 +84,9 @@ impl Notify {
 pub struct App {
     pub settings: Settings,
     pub app_check: Option<Arc<AtomicBool>>,
+    pub installing: bool,
+    pub restarting: bool,
+    pub exit_after_update: bool,
     pub app_note: &'static str,
     pub updating: Option<Request>,
     pub update_note: String,
@@ -137,6 +142,9 @@ impl App {
             settings,
             config,
             app_check: None,
+            installing: false,
+            restarting: false,
+            exit_after_update: false,
             app_note: "",
             updating: None,
             update_note: String::new(),
@@ -198,8 +206,51 @@ impl App {
     pub fn app_available(&self) -> bool {
         updater::app::newer(&self.settings.updates.app_tag)
     }
+    pub fn can_install(&self) -> bool {
+        !self.busy && !self.loading && self.updating.is_none() && self.app_check.is_none()
+    }
+    pub fn install_app(&mut self) {
+        if !self.app_available() || !self.can_install() {
+            return;
+        }
+        if self.settings.save(&self.config).is_err() {
+            self.note(
+                "Couldn't save your preferences. Check folder permissions.",
+                true,
+            );
+            return;
+        }
+        let tag = self.settings.updates.app_tag.clone();
+        let confirm = !self.url.is_empty() || self.local.is_some() || !self.queue.is_empty();
+        self.stop_preview();
+        self.busy = true;
+        self.installing = true;
+        self.progress = 0.;
+        self.started = std::time::Instant::now();
+        self.stop = Arc::default();
+        let stop = self.stop.clone();
+        let sink = self.sink.clone();
+        self.note("Preparing the Kitclip update…", false);
+        thread::spawn(move || {
+            if confirm {
+                let dialog = rfd::MessageDialog::new()
+                    .set_title("Update Kitclip")
+                    .set_description(format!("Install Kitclip {tag} and restart? Your current selection and queue will be cleared. Saved files and settings are kept."))
+                    .set_buttons(rfd::MessageButtons::OkCancel);
+                if dialog.show() != rfd::MessageDialogResult::Ok {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+            let result = if stop.load(Ordering::Relaxed) {
+                Err("Update canceled.".into())
+            } else {
+                updater::app::install(&tag, &stop, |stage| sink.send(Event::AppStage(stage)))
+            };
+            sink.send(Event::AppInstalled(result));
+        });
+    }
     pub fn check_app(&mut self) {
-        if self.app_check.is_some() {
+        if self.app_check.is_some() || self.installing {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -846,13 +897,40 @@ impl App {
             if id != self.sink.id
                 && !matches!(
                     e,
-                    Event::FrameReady | Event::Update(..) | Event::AppChecked(..)
+                    Event::FrameReady
+                        | Event::Update(..)
+                        | Event::AppChecked(..)
+                        | Event::AppStage(..)
+                        | Event::AppInstalled(..)
                 )
             {
                 continue;
             }
             only_frames &= matches!(e, Event::FrameReady);
             match e {
+                Event::AppStage(stage) => {
+                    self.restarting = matches!(stage, updater::app::Stage::Restart);
+                    self.note(stage.label(), false);
+                }
+                Event::AppInstalled(result) => {
+                    self.busy = false;
+                    self.installing = false;
+                    if let Err(message) = result {
+                        let canceled = !self.restarting && self.stop.load(Ordering::Relaxed);
+                        self.restarting = false;
+                        if canceled {
+                            self.note("Update canceled.", false)
+                        } else {
+                            self.note(message, true);
+                            self.offer = false;
+                            self.settings.updates.app_tag.clear();
+                            self.settings.updates.app_last = 0;
+                            self.persist();
+                        }
+                    } else {
+                        self.exit_after_update = true;
+                    }
+                }
                 Event::AppChecked(result) => {
                     if let Some(stop) = self.app_check.take() {
                         self.app_note = "";
@@ -944,11 +1022,11 @@ impl App {
                     }
                 }
                 Event::PreviewPrepared => self.start_waveform(),
-                Event::Waveform(levels) if !self.busy => {
+                Event::Waveform(levels) if !self.busy || self.installing => {
                     self.wave_stop = None;
                     self.waveform = Some(levels);
                 }
-                Event::Tile(i, f) if !self.busy => {
+                Event::Tile(i, f) if !self.busy || self.installing => {
                     if self.frame.is_none() && i == 0 && !self.playing {
                         self.frame = Some(preview::Frame {
                             w: f.w,

@@ -57,6 +57,58 @@ pub(crate) fn digest(path: &Path) -> Result<String, String> {
     let bytes = hash::<32>(File::open(path).map_err(|_| BAD)?)?;
     Ok(bytes.iter().map(|x| format!("{x:02x}")).collect())
 }
+pub(super) fn windows_update(tag: &str, checksum: &str, signature: &[u8]) -> Result<(), String> {
+    if signature.len() != 384 {
+        return Err(BAD.into());
+    }
+    let message = format!("Kitclip Windows x64\n{tag}\n{checksum}\n");
+    let digest = hash::<32>(message.as_bytes())?;
+    verify_rsa(
+        include_bytes!("kitclip-rsa.pub"),
+        BCRYPT_SHA256_ALGORITHM,
+        &digest,
+        signature,
+    )
+}
+fn verify_rsa(
+    public: &[u8],
+    algorithm: *const u16,
+    digest: &[u8],
+    signature: &[u8],
+) -> Result<(), String> {
+    let mut key = null_mut();
+    let pad = BCRYPT_PKCS1_PADDING_INFO {
+        pszAlgId: algorithm,
+    };
+    unsafe {
+        if BCryptImportKeyPair(
+            BCRYPT_RSA_ALG_HANDLE,
+            null_mut(),
+            BCRYPT_RSAPUBLIC_BLOB,
+            &mut key,
+            public.as_ptr(),
+            public.len() as u32,
+            0,
+        ) < 0
+        {
+            return Err(BAD.into());
+        }
+        let result = BCryptVerifySignature(
+            key,
+            (&raw const pad).cast(),
+            digest.as_ptr(),
+            digest.len() as u32,
+            signature.as_ptr(),
+            signature.len() as u32,
+            BCRYPT_PAD_PKCS1,
+        );
+        BCryptDestroyKey(key);
+        if result < 0 {
+            return Err(BAD.into());
+        }
+    }
+    Ok(())
+}
 pub(super) fn expected(sums: &[u8], packet: &[u8]) -> Result<String, String> {
     // Old-format tag 2, two-byte packet length. Restrict subpackets to the
     // expected issuer fingerprint, creation time and unhashed issuer ID.
@@ -86,37 +138,7 @@ pub(super) fn expected(sums: &[u8], packet: &[u8]) -> Result<String, String> {
     }
     let mut signature = [0u8; 512];
     signature[512 - mpi.len()..].copy_from_slice(mpi);
-    let mut key = null_mut();
-    let pad = BCRYPT_PKCS1_PADDING_INFO {
-        pszAlgId: BCRYPT_SHA512_ALGORITHM,
-    };
-    unsafe {
-        if BCryptImportKeyPair(
-            BCRYPT_RSA_ALG_HANDLE,
-            null_mut(),
-            BCRYPT_RSAPUBLIC_BLOB,
-            &mut key,
-            PUBLIC.as_ptr(),
-            PUBLIC.len() as u32,
-            0,
-        ) < 0
-        {
-            return Err(BAD.into());
-        }
-        let result = BCryptVerifySignature(
-            key,
-            (&raw const pad).cast(),
-            digest.as_ptr(),
-            64,
-            signature.as_ptr(),
-            512,
-            BCRYPT_PAD_PKCS1,
-        );
-        BCryptDestroyKey(key);
-        if result < 0 {
-            return Err(BAD.into());
-        }
-    }
+    verify_rsa(PUBLIC, BCRYPT_SHA512_ALGORITHM, &digest, &signature)?;
     let mut lines = std::str::from_utf8(sums)
         .map_err(|_| BAD)?
         .lines()

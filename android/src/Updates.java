@@ -9,10 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.*;
 import org.json.*;
 
-// Only read Kitclip release metadata. Android handles APK installation and
-// signature continuity. Neither the APK nor downloadable code runs here.
+// Fetch release metadata independently of user-initiated installation.
 final class Updates {
-    static final String RELEASES="https://github.com/midnitefox/kitclip/releases/tag/";
     private static final String FEED="https://api.github.com/repos/midnitefox/kitclip/releases?per_page=20";
     private static final long WINDOW=30*60*1000L;
 
@@ -39,7 +37,7 @@ final class Updates {
         } catch(IOException e) { return "yt-dlp"; }
     }
 
-    static String check(long installed) throws Exception {
+    private static JSONArray feed() throws Exception {
         HttpURLConnection c=(HttpURLConnection)new URL(FEED).openConnection();
         c.setInstanceFollowRedirects(false);
         c.setConnectTimeout(8000);
@@ -53,26 +51,52 @@ final class Updates {
                     if(out.size()+n>1024*1024)throw new IOException();
                     out.write(block,0,n);
                 }
-                return select(new JSONArray(out.toString("UTF-8")),Build.SUPPORTED_ABIS[0],installed);
+                return new JSONArray(out.toString("UTF-8"));
             }
         } finally { c.disconnect(); }
     }
 
+    static final class Release {
+        final String tag,name,digest;
+        final long code,bytes;
+        Release(String tag,long code,JSONObject file){
+            this.tag=tag;this.code=code;this.name=file.optString("name");
+            this.digest=file.optString("digest");this.bytes=file.optLong("size",-1);
+        }
+        boolean valid(){
+            return bytes>0&&bytes<=AppInstall.LIMIT&&digest.matches("sha256:[a-fA-F0-9]{64}");
+        }
+    }
+    static String check(long installed) throws Exception {
+        return select(feed(),Build.SUPPORTED_ABIS[0],installed);
+    }
+    static Release resolve(Context app,String expected) throws Exception {
+        Release found=find(feed(),Build.SUPPORTED_ABIS[0],version(app),expected);
+        if(found==null)throw new IOException("Release no longer available");
+        return found;
+    }
+
     static String select(JSONArray releases,String abi,long installed) throws JSONException {
+        Release update=find(releases,abi,installed,null);
+        return update==null?"":update.tag;
+    }
+
+    static Release find(JSONArray releases,String abi,long installed,String expected) throws JSONException {
         Pattern name=Pattern.compile("Kitclip-Android-"+Pattern.quote(abi)+"-([1-9][0-9]{0,9})[.]apk");
-        String best="";
+        Release best=null;
         for(int i=0;i<releases.length();i++){
             JSONObject row=releases.getJSONObject(i);
             if(row.optBoolean("draft",true)||row.optBoolean("prerelease",true))continue;
             String tag=row.optString("tag_name");
-            if(!tag.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}"))continue;
+            if(!tag.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}") || expected!=null&&!tag.equals(expected))continue;
             JSONArray files=row.getJSONArray("assets");
             for(int j=0;j<files.length();j++){
                 JSONObject file=files.getJSONObject(j);
                 Matcher m=name.matcher(file.optString("name"));
                 if(!"uploaded".equals(file.optString("state"))||!m.matches())continue;
                 long code=Long.parseLong(m.group(1));
-                if(code>installed){installed=code;best=tag;}
+                Release candidate=new Release(tag,code,file);
+                if(code>installed&&candidate.valid()){installed=code;best=candidate;}
             }
         }
         return best;

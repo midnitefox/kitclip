@@ -2,7 +2,7 @@
 
 Trim a recording, save a playlist, export audio or make a transcript from a link or local video. Both apps include yt-dlp and FFmpeg.
 
-**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.3/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.3/Kitclip-Android-arm64-v8a-7.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.3)
+**[Windows x64 · Portable](https://github.com/midnitefox/kitclip/releases/download/v1.2.4/Kitclip-Windows-x64.7z)**　 **[Android ARM64 · Preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.4/Kitclip-Android-arm64-v8a-8.apk)**　 [Release notes and checksums](https://github.com/midnitefox/kitclip/releases/tag/v1.2.4)
 
 | Light | Dark |
 |:---:|:---:|
@@ -41,7 +41,9 @@ On both platforms, **Clip duration** shows the length of your selection. When av
 
 On Windows, hover over the filmstrip or drag a handle for a frame preview. On Android, drag a handle to inspect the cut. **Most replayed** jumps to a popular section if the site supplies that information.
 
-Kitclip reads audio in the background. It uses your local recording, a cached preview or a temporary low-bitrate audio track of up to 40 MiB. It removes that temporary track after analysis. A source without accessible audio can still be clipped.
+Keep trimming while **Reading audio** is visible. If a track fails, Kitclip can try up to three formats in total, starting with a small one. If **Audio level unavailable** appears, choose **Retry** beside **Audio level**. Your start and end markers stay in place. You can still save the clip without a waveform.
+
+Kitclip uses your local recording, a cached preview or a temporary audio track. Each temporary track is limited to 40 MiB and removed after analysis. Trying additional formats can use more data.
 
 ### Online media
 

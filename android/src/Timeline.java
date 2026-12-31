@@ -77,6 +77,25 @@ final class Timeline extends View {
                 c.drawRect(px,center-h-.5f,px+1,center+h+.5f,ink);
             }
             ink.setAntiAlias(true);
+            if(samples==null){
+                boolean failed=preview.waveFailed;
+                String label=failed?"Audio level unavailable":"Reading audio";
+                ink.setTextAlign(Paint.Align.CENTER);ink.setTextSize(12*unit);
+                float mid=(l+r)/2, half=ink.measureText(label)/2;
+                float offset=failed?0:9*unit;
+                ink.setColor(card);
+                c.drawRect(mid-half-offset-8*unit,center-9*unit,mid+half+offset+8*unit,center+9*unit,ink);
+                ink.setColor(accent);ink.setAlpha(195);
+                c.drawText(label,mid-offset,center+4*unit,ink);
+                if(!failed){
+                    long tick=android.os.SystemClock.uptimeMillis()/350;
+                    for(int i=0;i<3;i++){
+                        ink.setAlpha(tick%3==i?225:86);
+                        c.drawCircle(mid+half-offset+(5+i*5)*unit,center,1.4f*unit,ink);
+                    }
+                    if(android.animation.ValueAnimator.areAnimatorsEnabled())postInvalidateDelayed(350);
+                }
+            }
         }
         ink.setColor(line);c.drawRoundRect(l,y,r,z,6*unit,6*unit,ink);
         float w=(r-l)/12;

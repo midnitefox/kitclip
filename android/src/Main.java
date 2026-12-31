@@ -49,7 +49,7 @@ public final class Main extends Activity {
     private Controls.Action paste,action,reset;
     private Controls.Format video,sound,transcript;
     private Controls.Action openFile;
-    private Button vocals,replay;
+    private Button vocals,replay,retryWave;
     private TextView estimate,qualityLabel,hint,queueText,durationLabel;
     private LinearLayout sizeBlock;
     private View sizeDivider;
@@ -287,6 +287,13 @@ public final class Main extends Activity {
         boolean narrow=getResources().getConfiguration().screenWidthDp<354 ||
                 getResources().getConfiguration().fontScale>1.1f;
         flex(cap,new View(this),1,0);
+        retryWave=ui.new Action(narrow?null:"Retry",Mark.RESET,false,()->{
+            if(!saving&&preview!=null)preview.retryAudio();
+        });
+        retryWave.setContentDescription("Retry audio level analysis");
+        retryWave.setTag("waveRetry");
+        cap.addView(retryWave,-2,dp(48));
+        ((LinearLayout.LayoutParams)retryWave.getLayoutParams()).setMarginEnd(dp(6));
         reset=ui.new Action("Reset",Mark.RESET,false,()->{unfocus();player.stop();trim.reset(info.duration);refresh();});
         cap.addView(reset,-2,dp(48));
         trim=add(editor,new Timeline(this,ui.accent,ui.card,ui.line,this::rangeChanged),96,0);
@@ -404,6 +411,10 @@ public final class Main extends Activity {
         sizeDivider.setVisibility(sizeBlock.getVisibility());
         if(n>0)estimate.setText(Engine.size(n));
     }
+    private void updateWaveControl(){
+        retryWave.setVisibility(preview!=null&&preview.waveFailed?View.VISIBLE:View.GONE);
+        retryWave.setEnabled(!saving);
+    }
     private void refresh(){
         boolean ready=info!=null,group=!batch.isEmpty(),local=ready&&info.local!=null;
         folderButton.setText(destination);folderButton.setEnabled(!saving);
@@ -413,7 +424,7 @@ public final class Main extends Activity {
         length.setVisibility(ready&&!group?View.VISIBLE:View.GONE);
         length.setText(ready?(info.duration>0?Core.time(info.duration):"Full length only"):"");
         editor.setVisibility(ready&&!group&&info.duration>0?View.VISIBLE:View.GONE);
-        player.preview=preview;trim.preview=preview;
+        player.preview=preview;trim.preview=preview;updateWaveControl();
         player.setEnabled(!saving);
         player.setVisibility(ready&&!group&&info.video?View.VISIBLE:View.GONE);
         if(ready&&preview!=null)player.drawStill();else player.poster.setImageDrawable(null);
@@ -810,7 +821,7 @@ public final class Main extends Activity {
             session=dir;engine=null;info=data;audio=!data.video;
             if((data.video||data.audio)&&data.duration>0){
                 Preview current=new Preview(info,new Engine(this,s->{}),dir,previews,()->{
-                    if(preview!=null&&preview.info==data){player.drawStill();trim.invalidate();}
+                    if(preview!=null&&preview.info==data){updateWaveControl();player.drawStill();trim.invalidate();}
                 });
                 preview=current;
             }

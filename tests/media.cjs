@@ -27,13 +27,15 @@ for(let n=0;n<64000;n++) {
   const amplitude=[0,400,4000,24000][Math.floor(n/16000)];
   audio.writeInt16LE(Math.round(amplitude*Math.sin(n*Math.PI/20)),44+2*n);
 }
+let retries=0;
 const server = http.createServer((req,res)=>{
-  if(req.url==='/levels.wav' || req.url==='/pending.wav' || req.url==='/invalid.wav'){
-    const body=req.url==='/invalid.wav'? Buffer.from('invalid'):audio;
+  if(['/levels.wav','/pending.wav','/invalid.wav','/recover.wav','/slow.wav'].includes(req.url)){
+    const failed=req.url==='/invalid.wav' || (req.url==='/recover.wav' && retries++===0);
+    const body=failed ? Buffer.from('invalid'):audio;
     res.writeHead(200,{'Content-Type':'audio/wav','Content-Length':body.length});
     res.write(body.subarray(0,4));
-    if(req.url==='/pending.wav') {
-      const timer=setTimeout(()=>res.end(body.subarray(4)),1800);
+    if(req.url==='/pending.wav'||req.url==='/slow.wav') {
+      const timer=setTimeout(()=>res.end(body.subarray(4)),req.url==='/slow.wav'?13000:1800);
       res.on('close',()=>clearTimeout(timer));
     } else res.end(body.subarray(4));
     return;

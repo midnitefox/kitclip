@@ -559,6 +559,7 @@ impl State {
                     a.note("Format updated.", false)
                 }
             }
+            RetryWaveform => a.retry_waveform(),
             Replay => {
                 a.jump();
                 self.seek_marker(true)
@@ -1150,7 +1151,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     return 0;
                 }
                 WM_TIMER if w == ACTIVITY => {
-                    if s.app.loading || s.app.busy {
+                    if s.app.loading || s.app.busy || (s.app.waveform_loading() && animate()) {
                         redraw(hwnd)
                     }
                     return 0;

@@ -33,8 +33,10 @@ Precise re-encodes for accurate cuts. Lossless copies the original
 streams and can start at an earlier keyframe. Existing files are kept.
 
 Use the time ruler and thumbnails to find the right moment.
-The bars show audio levels. A separate low-bitrate audio track of up
-to 40 MiB may download in the background. It is removed after analysis.
+The bars show audio levels. Keep trimming while Kitclip reads audio.
+It can try up to three audio formats in the background. Each temporary
+track is limited to 40 MiB and removed after analysis. If audio levels
+are unavailable, click Retry beside Audio level to keep your selection.
 Most replayed jumps to a popular section on supported sites.
 
 The switch beside the gear toggles Light and your chosen dark theme.

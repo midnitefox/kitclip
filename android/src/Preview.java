@@ -54,34 +54,61 @@ final class Preview {
         return Core.paste((f==null?m:f).optString("url",""));
     }
 
-    private final java.util.concurrent.atomic.AtomicBoolean measuring=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile Waveform meter;
     float[] levels;
     float reveal;
+    boolean waveFailed;
+    private boolean videoPrepared, triedPreview;
     private android.animation.ValueAnimator animator;
-    private void measure(File file,String id){
-        if(closed||!info.audio||(file==null&&id==null)||!measuring.compareAndSet(false,true))return;
+
+    // Keep completion, fallback and explicit retry on the UI thread. The
+    // active reader owns one attempt and is cancelled on source change.
+    private void measure(boolean retry,File cached){
+        if(closed||!info.audio||meter!=null||levels!=null)return;
         Waveform wave=new Waveform(engine.app);
         meter=wave;
         new Thread(()->{
             if(closed)return;
+            float[] result=null;
             try{
-                float[] data=wave.read(info,file,id);
-                if(data==null)return;
-                ui.post(()->{
-                    if(closed)return;
-                    levels=data;
-                    if(!android.animation.ValueAnimator.areAnimatorsEnabled()){reveal=1;display.update();return;}
-                    animator=android.animation.ValueAnimator.ofFloat(0,1);
-                    animator.setDuration(380);
-                    animator.addUpdateListener(a->{reveal=(float)a.getAnimatedValue();display.update();});
-                    animator.start();
-                });
-            }catch(Exception ignored){} // A missing waveform never blocks editing.
+                result=cached==null?wave.analyze(info,retry):wave.read(info,cached,null);
+            }catch(Exception ignored){} // Hand the failure back to the timeline.
+            float[] data=result;
+            ui.post(()->{
+                if(closed||meter!=wave)return;
+                meter=null;
+                if(data==null){fallback();return;}
+                levels=data;
+                if(!android.animation.ValueAnimator.areAnimatorsEnabled()){reveal=1;display.update();return;}
+                animator=android.animation.ValueAnimator.ofFloat(0,1);
+                animator.setDuration(380);
+                animator.addUpdateListener(a->{reveal=(float)a.getAnimatedValue();display.update();});
+                animator.start();
+            });
         },"clip-audio").start();
     }
+    private void fallback(){
+        if(closed||!info.audio||!videoPrepared||meter!=null||levels!=null||waveFailed)return;
+        if(!triedPreview&&info.local==null&&info.preview!=null){
+            triedPreview=true;
+            measure(false,info.preview);
+        }else{
+            waveFailed=true;
+            display.update();
+        }
+    }
+    private void prepared(){
+        if(videoPrepared||closed)return;
+        videoPrepared=true;fallback();
+    }
+    void retryAudio(){
+        if(!waveFailed||closed||meter!=null)return;
+        waveFailed=false;triedPreview=false;
+        measure(true,null);display.update();
+    }
     void begin(){
-        if(info.audio)measure(info.local,info.local==null?Waveform.smallest(info):null);
+        videoPrepared=!info.video;
+        if(info.audio)measure(false,null);
         if(!info.video)return;
         worker.execute(()->{
             try{
@@ -94,9 +121,8 @@ final class Preview {
                     if(storyboards()){ready=true;return;}
                     if(info.preview==null&&info.duration<=240&&info.duration>0)cache();
                 }
-                engine.check();ready=true;
+                engine.check();ready=true;ui.post(this::prepared);
                 if(info.preview!=null){
-                    measure(info.preview,null);
                     MediaMetadataRetriever r=new MediaMetadataRetriever();
                     try{
                         r.setDataSource(info.preview.getPath());
@@ -116,7 +142,7 @@ final class Preview {
                         }catch(Exception ex){fail++;}
                     }
                 }
-            }catch(Exception ignored){}finally{ready=true;ui.post(()->{if(!closed)display.update();});}
+            }catch(Exception ignored){}finally{ready=true;ui.post(()->{if(!closed){prepared();display.update();}});}
         });
     }
 

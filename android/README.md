@@ -1,10 +1,10 @@
 # Kitclip for Android
 
-[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.3/Kitclip-Android-arm64-v8a-7.apk) · [Third-party notices and sources](NOTICES.md)
+[Download the signed ARM64 preview](https://github.com/midnitefox/kitclip/releases/download/v1.2.4/Kitclip-Android-arm64-v8a-8.apk) · [Third-party notices and sources](NOTICES.md)
 
 Use the folder button to open a recording, share a video from another app, or paste one or more web links. Tap the preview to play, pause or resume the selection. Follow the playhead across the thumbnails and check the duration and estimated file size below. Drag the handles to see the marked frame or tap a time to enter it. **Most replayed** appears when the source supplies a replay graph. For a playlist, review estimated sizes and choose **Download all**. Finished files remain if the queue is canceled.
 
-- **Video** exports MP4 or MKV. The waveform shows where the audio gets louder or quieter. Kitclip can download a separate audio track of up to 40 MiB while you edit and deletes it after measuring the levels.
+- **Video** exports MP4 or MKV. The waveform shows where the audio gets louder or quieter. You can keep trimming while Kitclip reads audio. It can try up to three formats and removes each temporary track after analysis. Each track can use up to 40 MiB of data. If the waveform is unavailable, tap the retry button in **Clip range** to try again with your selection intact.
 - **Audio** supports MP3, WAV and FLAC. **Remove vocals** creates an instrumental MP3. **Transcript** saves a text file. The first use downloads a verified Spleeter (36 MB) or Whisper Tiny (117 MB) model. Processing stays on the phone.
 - **Advanced options** includes file naming, format, cut mode, metadata and transfer controls. **Save to** defaults to **Downloads/Kitclip**. Use the system picker to select another writable folder.
 

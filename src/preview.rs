@@ -475,7 +475,9 @@ impl Film {
             if stopped.load(Ordering::SeqCst) {
                 return;
             }
-            if !plan.has_audio_stream() && matches!(input, Input::Url(_)) {
+            if matches!(input, Input::Url(_))
+                && (!plan.has_audio_stream() || plan.ready.get().is_some())
+            {
                 sink.send(Event::PreviewPrepared);
             }
             let input = plan

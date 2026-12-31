@@ -407,9 +407,7 @@ impl Scene<'_> {
         let compact = b.h < 212;
         let header = if compact { 34 } else { 44 };
         let bottom = if compact { 48 } else { 66 };
-        let show_audio = a.media.as_ref().is_some_and(|m| !m.silent)
-            && d > 0.
-            && a.waveform.as_ref().is_none_or(|v| !v.is_empty());
+        let show_audio = a.media.as_ref().is_some_and(|m| !m.silent) && d > 0.;
         let graph = if show_audio {
             (44 + (b.h - 259) / 2)
                 .clamp(20, 70)
@@ -422,6 +420,16 @@ impl Scene<'_> {
         if graph > 0 {
             let y = b.y + if compact { 4 } else { 9 };
             let right = b.right() - 31;
+            if a.waveform_failed() {
+                self.button(
+                    RetryWaveform,
+                    r(right - 182, y, 78, 28),
+                    "Retry",
+                    "\u{e72c}",
+                    active,
+                    false,
+                );
+            }
             self.c.text(
                 r(right - 71, y, 71, 28),
                 "Audio level",
@@ -459,6 +467,29 @@ impl Scene<'_> {
                 colors,
                 self.u.wave_progress(),
             );
+            if a.waveform.is_none() || a.waveform_failed() {
+                let center = band.x + band.w / 2;
+                let label = if a.waveform_failed() {
+                    "Audio level unavailable"
+                } else if a.busy {
+                    "Audio analysis paused"
+                } else {
+                    "Reading audio"
+                };
+                let text = r(center - 88, band.y, 176, band.h);
+                self.c.fill(text, 0, p.card);
+                self.c.text(text, label, 13, false, p.sub, CENTER);
+                if a.waveform_loading() {
+                    let dot = ((a.started.elapsed().as_millis() / 350) % 3) as i32;
+                    for i in 0..3 {
+                        self.c.fill(
+                            r(center + 48 + i * 7, band.y + band.h / 2 - 2, 4, 4),
+                            2,
+                            if dot == i { p.fg } else { p.rim },
+                        );
+                    }
+                }
+            }
         }
         if d > 0. {
             self.ruler(track, d);

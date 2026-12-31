@@ -210,6 +210,53 @@ public final class Smoke extends Instrumentation {
         if(((android.widget.LinearLayout)find(view,"Video\nMP4").getParent()).getOrientation()==0)
             require(high-low<=1,"side padding");
     }
+    private void testWaveRetry(View view)throws Exception{
+        Timeline t=view.findViewWithTag("timeline");
+        Preview p=t.preview;
+        Engine.Info data=p.info;
+        File original=data.local;
+        File valid=data.preview;
+        double from=t.start,to=t.end;
+        int height=t.getHeight();
+        View retry=view.findViewWithTag("waveRetry");
+        require(valid!=null&&valid.isFile(),"missing synthetic preview");
+        String json="{'duration':21,'formats':["+
+            "{'vcodec':'none','acodec':'aac','protocol':'https','format_id':'other','filesize':45678},"+
+            "{'vcodec':'none','acodec':'aac','protocol':'https','format_id':'small','filesize':12345},"+
+            "{'vcodec':'none','acodec':'aac','protocol':'https','format_id':'excluded','filesize':60000000}]}";
+        Engine.Info formats=new Engine.Info(new org.json.JSONObject(json),new org.json.JSONArray());
+        require(Waveform.tracks(formats).equals(java.util.Arrays.asList("small","other")),"audio format priority");
+        try{
+            // Force a real decoder failure after the trim handles have moved.
+            runOnMainSync(()->{
+                data.local=new File(getTargetContext().getCacheDir(),"absent-wave-test.mp4");
+                p.levels=null;p.reveal=0;p.waveFailed=true;
+                p.retryAudio();
+            });
+            for(int i=0;i<2;i++){
+                boolean fail=i==0;
+                boolean[] done={false};
+                for(int j=0;j<150&&!done[0];j++){
+                    Thread.sleep(80);
+                    runOnMainSync(()->done[0]=fail?p.waveFailed:p.levels!=null&&p.reveal>.99f);
+                }
+                require(done[0],fail?"unavailable state":"waveform retry");
+                waitForIdleSync();
+                runOnMainSync(()->{
+                    require(t.start==from&&t.end==to&&t.getHeight()==height,"waveform moved trim");
+                    require((retry.getVisibility()==View.VISIBLE)==fail,"retry visibility");
+                    if(fail){
+                        require(retry.getWidth()>=48*view.getResources().getDisplayMetrics().density,"retry tap size");
+                        data.local=valid;
+                        require(retry.performClick(),"retry click");
+                        require(!p.waveFailed&&retry.getVisibility()!=View.VISIBLE,"retry pending state");
+                    }
+                });
+            }
+        }finally{runOnMainSync(()->data.local=original);}
+        report.putString("waveform","format order, decode failure and retry preserved trim");
+    }
+
     private void screen(String url) throws Exception {
         Intent intent=new Intent(getTargetContext(),Main.class).setAction(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT,"A sample ("+url+").")
@@ -253,6 +300,7 @@ public final class Smoke extends Instrumentation {
                 }
             }
         });
+        if("full".equals(scenario))testWaveRetry(view);
         boolean sample="readme".equals(scenario);
         if(sample)runOnMainSync(()->sample((Main)activity,view));
         else checkPlayer(view);

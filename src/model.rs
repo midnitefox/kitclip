@@ -49,7 +49,7 @@ pub enum Event {
     BatchDone,
     Tile(usize, preview::Frame),
     PreviewPrepared,
-    Waveform(Vec<f32>),
+    Waveform(Arc<AtomicBool>, Vec<f32>),
     Still(preview::Seek, Option<preview::Frame>),
     Finished(Result<PathBuf, String>),
     FrameReady,
@@ -737,7 +737,27 @@ impl App {
             stop.store(true, Ordering::Relaxed);
         }
     }
+    pub fn waveform_failed(&self) -> bool {
+        self.waveform.as_ref().is_some_and(Vec::is_empty)
+    }
+    pub fn waveform_loading(&self) -> bool {
+        self.waveform.is_none()
+            && self.duration() > 0.
+            && !self.busy
+            && self.queue.is_empty()
+            && self.media.as_ref().is_some_and(|m| !m.silent)
+    }
+    pub fn retry_waveform(&mut self) {
+        if self.busy || !self.waveform_failed() || self.wave_stop.is_some() {
+            return;
+        }
+        self.waveform = None;
+        self.read_waveform(true);
+    }
     fn start_waveform(&mut self) {
+        self.read_waveform(false);
+    }
+    fn read_waveform(&mut self, retry: bool) {
         let Some(m) = &self.media else { return };
         let d = self.duration();
         if self.busy
@@ -749,6 +769,7 @@ impl App {
         {
             return;
         }
+        let url = m.url.clone();
         let plan = m.details.plan.clone();
         let info = m.details.info.as_ref().map(|(_, data)| data.clone());
         let local = self.local.clone();
@@ -756,9 +777,15 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         self.wave_stop = Some(stop.clone());
         self.watch_preview(thread::spawn(move || {
-            let levels = plan.levels(local.as_deref(), info.as_deref(), d, &stop);
+            let levels = if retry && local.is_none() {
+                plan.retry_levels(&url, info.as_deref(), d, &stop)
+            } else if local.is_none() && plan.ready.get().is_some() {
+                plan.cached_levels(d, &stop)
+            } else {
+                plan.levels(local.as_deref(), info.as_deref(), d, &stop)
+            };
             if !stop.load(Ordering::Relaxed) {
-                sink.send(Event::Waveform(levels.unwrap_or_default()));
+                sink.send(Event::Waveform(stop, levels.unwrap_or_default()));
             }
         }));
     }
@@ -1021,8 +1048,25 @@ impl App {
                         self.note(label, false)
                     }
                 }
-                Event::PreviewPrepared => self.start_waveform(),
-                Event::Waveform(levels) if !self.busy || self.installing => {
+                Event::PreviewPrepared => {
+                    // A video preview with sound can finish after the separate
+                    // audio attempts. Use it without downloading another track.
+                    if self.waveform_failed()
+                        && self
+                            .media
+                            .as_ref()
+                            .is_some_and(|m| m.details.plan.ready.get().is_some())
+                    {
+                        self.waveform = None;
+                    }
+                    self.start_waveform();
+                }
+                Event::Waveform(task, levels)
+                    if self
+                        .wave_stop
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &task)) =>
+                {
                     self.wave_stop = None;
                     self.waveform = Some(levels);
                 }

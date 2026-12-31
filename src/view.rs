@@ -42,6 +42,7 @@ pub enum Hit {
     Transcript,
     Instrumental,
     Replay,
+    RetryWaveform,
     Page(bool),
     Select(Choice),
     Item(usize),

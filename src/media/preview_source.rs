@@ -15,7 +15,7 @@ const LIMIT: u64 = 40 * 1024 * 1024;
 pub struct Plan {
     sheets: Option<Sheets>,
     file: Option<FilePlan>,
-    audio: Option<FilePlan>,
+    audio: Vec<FilePlan>,
     pub ready: Arc<OnceLock<Arc<Asset>>>,
 }
 #[derive(Debug)]
@@ -273,21 +273,21 @@ impl Plan {
         }
     }
     pub fn has_audio_stream(&self) -> bool {
-        self.audio.is_some()
+        !self.audio.is_empty()
     }
     pub fn direct(&mut self, url: &str, size: Option<u64>, audio_only: bool) {
         if size.is_some_and(|n| n <= LIMIT) {
-            let target = if audio_only {
-                &mut self.audio
-            } else {
-                &mut self.file
-            };
-            *target = Some(FilePlan {
+            let direct = FilePlan {
                 url: url.into(),
                 format: None,
                 downloader: false,
                 original: true,
-            })
+            };
+            if audio_only {
+                self.audio = vec![direct];
+            } else {
+                self.file = Some(direct);
+            }
         }
     }
     pub fn prepare(
@@ -320,11 +320,21 @@ impl FilePlan {
         &self,
         info: Option<&str>,
         stop: &AtomicBool,
-        prefix: &str,
+        audio: bool,
     ) -> Option<(tempfile::TempDir, PathBuf)> {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let prefix = if audio {
+            "kitclip-audio-"
+        } else {
+            "kitclip-preview-"
+        };
         let dir = tempfile::Builder::new().prefix(prefix).tempdir().ok()?;
         let path = dir.path().join("source.mp4");
-        if self.downloader || fetch(&self.url, &path, LIMIT, 12, stop).is_none() {
+        if self.downloader
+            || fetch(&self.url, &path, LIMIT, if audio { 60 } else { 12 }, stop).is_none()
+        {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
@@ -337,6 +347,15 @@ impl FilePlan {
             }
             let _guard = crate::updater::MEDIA.read().ok()?;
             let mut cmd = ytdlp().ok()?;
+            if audio {
+                cmd.args([
+                    "--socket-timeout",
+                    "25",
+                    "--fragment-retries",
+                    "1",
+                    "--abort-on-unavailable-fragments",
+                ]);
+            }
             cmd.current_dir(dir.path()).args([
                 "--no-simulate",
                 "--quiet",
@@ -345,7 +364,7 @@ impl FilePlan {
                 "--force-overwrites",
                 "--no-mtime",
                 "--retries",
-                "0",
+                if audio { "1" } else { "0" },
                 "--max-filesize",
                 &LIMIT.to_string(),
                 "--limit-rate",
@@ -355,7 +374,14 @@ impl FilePlan {
                 "-o",
                 "source.mp4",
             ]);
-            run_info(&mut cmd, info?, stop, Some(Duration::from_secs(16)), |_| {}).ok()?;
+            run_info(
+                &mut cmd,
+                info?,
+                stop,
+                Some(Duration::from_secs(if audio { 75 } else { 16 })),
+                |_| {},
+            )
+            .ok()?;
         }
         if !(1..=LIMIT).contains(&path.metadata().ok()?.len()) {
             return None;
@@ -363,7 +389,7 @@ impl FilePlan {
         Some((dir, path))
     }
     fn load(&self, d: f64, info: Option<&str>, stop: &AtomicBool) -> Option<Asset> {
-        let (dir, path) = self.spool(info, stop, "kitclip-preview-")?;
+        let (dir, path) = self.spool(info, stop, false)?;
         let data = local::probe(&path, stop).ok()?;
         let duration = data["format"]["duration"]
             .as_str()?
@@ -385,7 +411,7 @@ impl FilePlan {
 }
 
 // Pick a compact copy of the same audio track, independently of export quality.
-fn audio_plan(info: &Value, d: f64) -> Option<FilePlan> {
+fn audio_plan(info: &Value, d: f64) -> Vec<FilePlan> {
     let formats = info["formats"]
         .as_array()
         .map(Vec::as_slice)
@@ -394,7 +420,7 @@ fn audio_plan(info: &Value, d: f64) -> Option<FilePlan> {
         .as_array()
         .and_then(|f| f.iter().find(|f| f["vcodec"] == "none"))
         .and_then(|f| f["language"].as_str());
-    formats
+    let mut candidates: Vec<_> = formats
         .iter()
         .chain(std::iter::once(info))
         .filter_map(|f| {
@@ -403,7 +429,7 @@ fn audio_plan(info: &Value, d: f64) -> Option<FilePlan> {
                 || f["has_drm"] == true
                 || !matches!(
                     f["protocol"].as_str(),
-                    Some("http" | "https" | "http_dash_segments")
+                    Some("http" | "https" | "http_dash_segments" | "m3u8" | "m3u8_native")
                 )
                 || !matches!(
                     f["ext"].as_str(),
@@ -439,13 +465,30 @@ fn audio_plan(info: &Value, d: f64) -> Option<FilePlan> {
                 FilePlan {
                     url,
                     format: f["format_id"].as_str().map(str::to_owned),
-                    downloader: f["protocol"] == "http_dash_segments",
+                    downloader: !matches!(f["protocol"].as_str(), Some("http" | "https")),
                     original: false,
                 },
             ))
         })
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, plan)| plan)
+        .collect();
+    candidates.sort_by_key(|(key, _)| *key);
+    let mut tracks: Vec<FilePlan> = Vec::new();
+    for (_, plan) in candidates {
+        if plan.downloader && plan.format.is_none() {
+            continue;
+        }
+        if tracks
+            .iter()
+            .any(|p| p.url == plan.url || (p.format.is_some() && p.format == plan.format))
+        {
+            continue;
+        }
+        tracks.push(plan);
+        if tracks.len() == 3 {
+            break;
+        }
+    }
+    tracks
 }
 
 impl Plan {
@@ -459,14 +502,52 @@ impl Plan {
         if let Some(file) = local_path {
             return measure(file, d, stop);
         }
-        if let Some(audio) = &self.audio {
-            // This tempdir belongs only to the analyser. Drop it before the
-            // UI gets the levels, including on decoder failure or cancellation.
-            let (_temp, path) = audio.spool(info, stop, "kitclip-audio-")?;
-            return measure(&path, d, stop);
+        // Try each distinct track serially. A valid HTTP response can still
+        // contain a damaged file, so decoding is part of each attempt.
+        for audio in &self.audio {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some((_temp, path)) = audio.spool(info, stop, true)
+                && let Some(levels) = measure(&path, d, stop)
+            {
+                return Some(levels);
+            }
         }
-        // With no separate audio stream, use the preview we already have.
+        self.cached_levels(d, stop)
+    }
+    pub fn cached_levels(&self, d: f64, stop: &AtomicBool) -> Option<Vec<f32>> {
         measure(&self.ready.get()?.path, d, stop)
+    }
+
+    // Retry with fresh stream URLs without replacing the user's media,
+    // clip selection, playback or export settings.
+    pub fn retry_levels(
+        &self,
+        url: &str,
+        info: Option<&str>,
+        d: f64,
+        stop: &AtomicBool,
+    ) -> Option<Vec<f32>> {
+        if info.is_some()
+            && let Ok(fresh) = source::inspect(url, stop)
+            && fresh
+                .duration
+                .is_some_and(|duration| (duration - d).abs() <= 1.5)
+        {
+            let plan = &fresh.details.plan;
+            let data = fresh.details.info.as_ref().map(|(_, data)| data.as_ref());
+            if plan.has_audio_stream() {
+                return plan
+                    .levels(None, data, d, stop)
+                    .or_else(|| self.cached_levels(d, stop));
+            }
+        }
+        if !self.has_audio_stream() && self.ready.get().is_none() && d <= 240. {
+            let asset = self.file.as_ref()?.load(d, info, stop)?;
+            return measure(&asset.path, d, stop);
+        }
+        self.levels(None, info, d, stop)
     }
 }
 

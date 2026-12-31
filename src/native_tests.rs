@@ -688,7 +688,7 @@ fn fixture_waveform() {
             "title":"Synthetic recording","duration":4.0,
             "formats":[
                 {"protocol":"http","ext":"mp4","acodec":"none","vcodec":"h264","height":180,"url":link.replace("synthetic.mp4","slow.mp4")},
-                {"protocol":"http","ext":"wav","acodec":"pcm_s16le","vcodec":"none","filesize":200000,"url":link.replace("synthetic.mp4","large.wav")},
+                {"protocol":"http","ext":"wav","acodec":"pcm_s16le","vcodec":"none","filesize":200000,"url":link.replace("synthetic.mp4",if file=="invalid.wav" {"levels.wav"} else {"large.wav"})},
                 {"protocol":"http","ext":"wav","acodec":"pcm_s16le","vcodec":"none","filesize":128044,"url":link.replace("synthetic.mp4",file)}
             ]
         })).unwrap();
@@ -715,9 +715,52 @@ fn fixture_waveform() {
         assert!(at(1) > 0. && at(1) < at(2) && at(2) < at(3));
         assert!(at(3) > 0.45); // RMS of the loudest sine is about 0.52.
     }
+    // The smallest track downloads but cannot decode. A second format works.
     source("invalid.wav");
     wait_until(&win, |a| a.waveform.is_some());
-    assert!(win.state.borrow().app.waveform.as_ref().unwrap().is_empty());
+    assert!(!win.state.borrow().app.waveform_failed());
+    assert!(!scratch_exists());
+
+    // Exhaust the formats, retry through the actual control and preserve trim.
+    source("recover.wav");
+    wait_until(&win, |a| a.waveform_failed());
+    let layout = |state: &str| {
+        let mut ui = Ui::default();
+        let a = &win.state.borrow().app;
+        let mut canvas = Canvas::new(1024, 740, 96);
+        view::render(&mut canvas, &mut ui, a);
+        if std::env::var_os("KITCLIP_WAVE_SHOTS").is_some() {
+            canvas.save(&format!("target/wave-{state}.png"));
+        }
+        let retry = ui.bounds(RetryWaveform);
+        assert_eq!(retry.is_some(), state == "failed");
+        if let Some(b) = retry {
+            assert_eq!(ui.hit(b.cx(), b.cy()), RetryWaveform);
+        }
+        (ui.track.y, ui.track.h)
+    };
+    {
+        let mut state = win.state.borrow_mut();
+        state.app.from = 0.5;
+        state.app.to = 3.25;
+    }
+    let failed = layout("failed");
+    win.state.borrow_mut().activate(RetryWaveform);
+    assert!(win.state.borrow().app.waveform_loading());
+    assert_eq!(failed, layout("loading"));
+    wait_until(&win, |a| a.waveform.is_some());
+    assert!(!win.state.borrow().app.waveform_failed());
+    assert_eq!(failed, layout("ready"));
+    assert_eq!(
+        (win.state.borrow().app.from, win.state.borrow().app.to),
+        (0.5, 3.25)
+    );
+    assert!(!scratch_exists());
+
+    // The previous direct audio timeout was 12 seconds.
+    source("slow.wav");
+    wait_until(&win, |a| a.waveform.is_some());
+    assert!(!win.state.borrow().app.waveform_failed());
     assert!(!scratch_exists());
     source("pending.wav");
     wait_until(&win, |a| {
@@ -726,7 +769,7 @@ fn fixture_waveform() {
     win.state.borrow_mut().app.clear();
     wait_until(&win, |a| a.waveform.is_none() && !scratch_exists());
     eprintln!(
-        "Verified smallest track, silence, rising levels, cleanup on success, decode failure and cancellation"
+        "Verified smallest track, silence, rising levels, slow transfer, format fallback, manual retry, fixed layout, cleanup and cancellation"
     );
 }
 
